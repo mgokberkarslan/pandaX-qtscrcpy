@@ -34,6 +34,7 @@
 #include "dialog.h"
 #include "ui_dialog.h"
 #include "videoform.h"
+#include "gridwindow.h" // pandaX: phones are shown in the grid window
 #include "../groupcontroller/groupcontroller.h"
 
 #ifdef Q_OS_WIN32
@@ -1259,6 +1260,10 @@ void Dialog::onDeviceConnected(bool success, const QString &serial, const QStrin
     if (!success) {
         return;
     }
+    // pandaX: GridWindow shows the phone as a tile; no separate VideoForm window.
+    if (GridWindow::isActive()) {
+        return;
+    }
     auto videoForm = new VideoForm(ui->framelessCheck->isChecked(), Config::getInstance().getSkin(), ui->showToolbar->isChecked(), ui->decodeModeBox->currentIndex());
     videoForm->setSerial(serial);
 
@@ -1303,6 +1308,10 @@ void Dialog::onDeviceConnected(bool success, const QString &serial, const QStrin
 
 void Dialog::onDeviceDisconnected(QString serial)
 {
+    // pandaX: GridWindow owns the tiles and never sets the device user data.
+    if (GridWindow::isActive()) {
+        return;
+    }
     GroupController::instance().removeDevice(serial);
     auto device = qsc::IDeviceManage::getInstance().getDevice(serial);
     if (!device) {

@@ -16,6 +16,7 @@
 
 #include "config.h"
 #include "dialog.h"
+#include "gridwindow.h"
 #include "mousetap/mousetap.h"
 #include "singleinstance.h"
 
@@ -172,9 +173,12 @@ int main(int argc, char *argv[])
 
     qsc::AdbProcess::setAdbPath(Config::getInstance().getAdbPath());
 
+    // pandaX: the grid window is the main window. The original Dialog stays
+    // available as the "connection and settings" window.
     g_mainDlg = new Dialog {};
-    g_mainDlg->show();
-    QObject::connect(&singleInstance, &SingleInstance::activateRequested, g_mainDlg, &Dialog::bringToFront);
+    GridWindow *gridWindow = new GridWindow(g_mainDlg);
+    gridWindow->show();
+    QObject::connect(&singleInstance, &SingleInstance::activateRequested, gridWindow, &GridWindow::bringToFront);
 
     qInfo() << QObject::tr("This software is completely open source and free. Use it at your own risk. You can download it at the "
             "following address:");
@@ -192,6 +196,9 @@ int main(int argc, char *argv[])
     qInfo() << QObject::tr("You can contact me with telegram <https://t.me/+Ylf_5V_rDCMyODQ1>");
 
     int ret = a.exec();
+    // Delete the grid first: its tiles deregister from devices, then the
+    // Dialog destructor disconnects all devices.
+    delete gridWindow;
     delete g_mainDlg;
 
 #if defined(Q_OS_WIN32) || defined(Q_OS_MACOS)

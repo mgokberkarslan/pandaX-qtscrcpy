@@ -186,6 +186,13 @@ set(QC_UI_SOURCES
     ui/encoderpreset.cpp
     ui/presetconfigdialog.h
     ui/presetconfigdialog.cpp
+    # pandaX grid UI
+    ui/gridwindow.h
+    ui/gridwindow.cpp
+    ui/devicetile.h
+    ui/devicetile.cpp
+    ui/appmanagerpanel.h
+    ui/appmanagerpanel.cpp
     render/qyuvopenglwidget.h
     render/qyuvopenglwidget.cpp
 )
@@ -195,6 +202,9 @@ source_group(ui FILES ${QC_UI_SOURCES})
 set(QC_GROUP_CONTROLLER
     groupcontroller/groupcontroller.h
     groupcontroller/groupcontroller.cpp
+    # pandaX synced input for the grid
+    groupcontroller/inputsync.h
+    groupcontroller/inputsync.cpp
 )
 source_group(groupcontroller FILES ${QC_GROUP_CONTROLLER})
 
@@ -202,6 +212,9 @@ source_group(groupcontroller FILES ${QC_GROUP_CONTROLLER})
 set(QC_UTIL_SOURCES
     util/config.h
     util/config.cpp
+    # pandaX batch adb jobs
+    util/batchadb.h
+    util/batchadb.cpp
     util/mousetap/mousetap.h
     util/mousetap/mousetap.cpp
     util/singleinstance.h
