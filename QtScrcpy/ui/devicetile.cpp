@@ -289,11 +289,11 @@ void DeviceTile::handleMouse(QMouseEvent *event)
     // selected phones when sync is on).
     if (event->type() == QEvent::MouseButtonPress && !dev->isCurrentCustomKeymap()) {
         if (event->button() == Qt::RightButton) {
-            InputSync::instance().tileAction(this, [](qsc::IDevice *d) { d->postGoBack(); });
+            InputSync::instance().tileAction(this, "back");
             return;
         }
         if (event->button() == Qt::MiddleButton) {
-            InputSync::instance().tileAction(this, [](qsc::IDevice *d) { d->postGoHome(); });
+            InputSync::instance().tileAction(this, "home");
             return;
         }
     }

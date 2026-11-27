@@ -6,6 +6,7 @@
 #ifndef INPUTSYNC_H
 #define INPUTSYNC_H
 
+#include <QElapsedTimer>
 #include <QList>
 #include <QObject>
 #include <QPointer>
@@ -13,6 +14,7 @@
 #include <functional>
 
 #include "../QtScrcpyCore/include/QtScrcpyCore.h"
+#include "../macro/macro.h"
 
 class DeviceTile;
 class QMouseEvent;
@@ -35,19 +37,29 @@ public:
     void mouseEvent(DeviceTile *source, const QMouseEvent *event, const QSize &showSize);
     void wheelEvent(DeviceTile *source, const QWheelEvent *event, const QSize &showSize);
     void keyEvent(DeviceTile *source, const QKeyEvent *event, const QSize &showSize);
+    // Named phone actions: back, home, appSwitch, power, volumeUp, volumeDown.
+    static bool runAction(qsc::IDevice *device, const QString &name);
     // A one-shot action triggered on a tile (e.g. right click = Back).
-    void tileAction(DeviceTile *source, const std::function<void(qsc::IDevice *)> &action);
-
+    void tileAction(DeviceTile *source, const QString &name);
     // Toolbar actions: run on the selected phones, or on the last used phone
     // when nothing is selected. Returns how many phones received it.
-    int toTargets(const std::function<void(qsc::IDevice *)> &action);
+    int actionToTargets(const QString &name);
 
     // Sends text to the toolbar targets. ASCII goes through INJECT_TEXT;
     // other text (Turkish letters, emoji) through SET_CLIPBOARD + paste.
     int sendText(const QString &text);
+    static void sendTextToDevices(const QList<qsc::IDevice *> &devices, const QString &text);
+
+    // Macro recording: everything sent through InputSync is captured with
+    // positions as fractions of the tile (plan 3.7).
+    void startRecording();
+    QList<MacroEvent> stopRecording();
+    bool isRecording() const { return m_recording; }
 
 signals:
     void enabledChanged(bool enabled);
+    void recordingChanged(bool recording);
+    void recordedCountChanged(int count);
 
 private:
     explicit InputSync(QObject *parent = nullptr);
@@ -68,6 +80,15 @@ private:
     // same set even if the selection changes mid-drag (no stuck touches).
     QList<Target> m_pressTargets;
     bool m_pressActive = false;
+
+    void append(MacroEvent e);
+    void record(MacroEvent::Kind kind, const QString &text);
+    void recordMouse(const QMouseEvent *event, const QSize &showSize);
+    void recordWheel(const QWheelEvent *event, const QSize &showSize);
+    void recordKey(const QKeyEvent *event);
+    bool m_recording = false;
+    QElapsedTimer m_recordClock;
+    QList<MacroEvent> m_recorded;
 };
 
 #endif // INPUTSYNC_H

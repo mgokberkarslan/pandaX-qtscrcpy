@@ -21,6 +21,7 @@
 #include <QVBoxLayout>
 
 #include "appmanagerpanel.h"
+#include "automationpanel.h"
 #include "config.h"
 #include "devicetile.h"
 #include "pandasettings.h"
@@ -154,6 +155,9 @@ void GridWindow::buildUi()
     m_appsAction = tb->addAction(tr("Uygulama yönetimi"));
     m_appsAction->setCheckable(true);
     m_appsAction->setToolTip(tr("Seçili telefonlara toplu APK kurma, kaldırma, açma, durdurma, veri temizleme ve dosya gönderme"));
+    m_autoAction = tb->addAction(tr("Otomasyon"));
+    m_autoAction->setCheckable(true);
+    m_autoAction->setToolTip(tr("Telefon grupları, makro kaydet/oynat ve zamanlanmış görevler"));
     tb->addSeparator();
 
     m_backAction = tb->addAction(tr("◀ Izgaraya dön"), this, &GridWindow::leaveFocus);
@@ -179,16 +183,16 @@ void GridWindow::buildUi()
     keys->setMovable(false);
     keys->setToolButtonStyle(Qt::ToolButtonTextOnly);
     keys->addWidget(new QLabel(tr(" Seçili telefonlara: "), keys));
-    auto addKey = [this, keys](const QString &text, const QString &tip, std::function<void(qsc::IDevice *)> fn) {
-        QAction *a = keys->addAction(text, this, [this, fn]() { reportSent(InputSync::instance().toTargets(fn)); });
+    auto addKey = [this, keys](const QString &text, const QString &tip, const QString &action) {
+        QAction *a = keys->addAction(text, this, [this, action]() { reportSent(InputSync::instance().actionToTargets(action)); });
         a->setToolTip(tip);
     };
-    addKey(tr("◁ Geri"), tr("Geri tuşu"), [](qsc::IDevice *d) { d->postGoBack(); });
-    addKey(tr("○ Ana ekran"), tr("Ana ekran tuşu"), [](qsc::IDevice *d) { d->postGoHome(); });
-    addKey(tr("□ Son uygulamalar"), tr("Son uygulamalar tuşu"), [](qsc::IDevice *d) { d->postAppSwitch(); });
-    addKey(tr("⏻ Güç"), tr("Güç tuşu (ekranı açar/kapatır)"), [](qsc::IDevice *d) { d->postPower(); });
-    addKey(tr("Ses +"), tr("Sesi aç"), [](qsc::IDevice *d) { d->postVolumeUp(); });
-    addKey(tr("Ses −"), tr("Sesi kıs"), [](qsc::IDevice *d) { d->postVolumeDown(); });
+    addKey(tr("◁ Geri"), tr("Geri tuşu"), "back");
+    addKey(tr("○ Ana ekran"), tr("Ana ekran tuşu"), "home");
+    addKey(tr("□ Son uygulamalar"), tr("Son uygulamalar tuşu"), "appSwitch");
+    addKey(tr("⏻ Güç"), tr("Güç tuşu (ekranı açar/kapatır)"), "power");
+    addKey(tr("Ses +"), tr("Sesi aç"), "volumeUp");
+    addKey(tr("Ses −"), tr("Sesi kıs"), "volumeDown");
     keys->addSeparator();
 
     m_textEdit = new QLineEdit(keys);
@@ -260,8 +264,61 @@ void GridWindow::buildUi()
     });
     setAcceptDrops(true);
 
+    // Stage 7: groups, macros, scheduled tasks (plan 3.7).
+    AutomationPanel::Host host;
+    host.selectedSerials = [this]() {
+        QStringList out;
+        for (const QString &serial : qAsConst(m_order)) {
+            DeviceTile *t = m_tiles.value(serial);
+            if (t && t->isSelected()) {
+                out << serial;
+            }
+        }
+        return out;
+    };
+    host.allSerials = [this]() { return m_order; };
+    host.selectSerials = [this](const QStringList &serials) {
+        for (auto *t : qAsConst(m_tiles)) {
+            t->setSelected(serials.contains(t->serial()));
+        }
+    };
+    host.frameSizeOf = [this](const QString &serial) {
+        DeviceTile *t = m_tiles.value(serial);
+        if (t && t->isConnected() && t->frameSize().isValid() && qsc::IDeviceManage::getInstance().getDevice(serial)) {
+            return t->frameSize();
+        }
+        return QSize();
+    };
+    m_autoPanel = new AutomationPanel(host);
+    connect(m_autoPanel, &AutomationPanel::message, this, [this](const QString &m) { statusBar()->showMessage(m, 6000); });
+    m_autoDock = new QDockWidget(tr("Otomasyon"), this);
+    m_autoDock->setObjectName("autoDock");
+    m_autoDock->setWidget(m_autoPanel);
+    m_autoDock->setFeatures(QDockWidget::DockWidgetClosable | QDockWidget::DockWidgetMovable);
+    m_autoDock->setMinimumWidth(380);
+    addDockWidget(Qt::RightDockWidgetArea, m_autoDock);
+    tabifyDockWidget(m_appDock, m_autoDock);
+    m_autoDock->hide();
+    connect(m_autoAction, &QAction::toggled, this, [this](bool on) {
+        m_autoDock->setVisible(on);
+        if (on) {
+            m_autoDock->raise();
+        }
+    });
+    connect(m_autoDock, &QDockWidget::visibilityChanged, this, [this](bool visible) {
+        if (!isMinimized() && !visible && m_autoDock->isHidden()) {
+            m_autoAction->setChecked(false);
+        }
+    });
+
     m_statusLabel = new QLabel(this);
     statusBar()->addWidget(m_statusLabel, 1);
+    // Recording indicator, visible from anywhere in the window.
+    m_recLabel = new QLabel(tr("● KAYIT"), this);
+    m_recLabel->setStyleSheet("color: #ff5050; font-weight: bold; padding: 0 8px; border: none;");
+    m_recLabel->hide();
+    statusBar()->addPermanentWidget(m_recLabel);
+    connect(&InputSync::instance(), &InputSync::recordingChanged, m_recLabel, &QLabel::setVisible);
     updateStatus();
     relayout();
 }

@@ -22,6 +22,7 @@ class QAction;
 class QDockWidget;
 class QLineEdit;
 class AppManagerPanel;
+class AutomationPanel;
 class QWidget;
 
 class GridWindow : public QMainWindow
@@ -76,6 +77,10 @@ private:
     AppManagerPanel *m_appPanel = nullptr;
     QDockWidget *m_appDock = nullptr;
     QAction *m_appsAction = nullptr;
+    AutomationPanel *m_autoPanel = nullptr;
+    QDockWidget *m_autoDock = nullptr;
+    QAction *m_autoAction = nullptr;
+    QLabel *m_recLabel = nullptr;
     QAction *m_syncAction = nullptr;
     QLineEdit *m_textEdit = nullptr;
 

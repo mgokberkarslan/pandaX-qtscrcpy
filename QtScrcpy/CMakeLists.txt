@@ -195,6 +195,15 @@ set(QC_UI_SOURCES
     ui/appmanagerpanel.cpp
     ui/settingsdialog.h
     ui/settingsdialog.cpp
+    ui/automationpanel.h
+    ui/automationpanel.cpp
+    # pandaX stage 7: macros and schedules
+    macro/macro.h
+    macro/macro.cpp
+    macro/macroplayer.h
+    macro/macroplayer.cpp
+    macro/schedule.h
+    macro/schedule.cpp
     render/qyuvopenglwidget.h
     render/qyuvopenglwidget.cpp
 )

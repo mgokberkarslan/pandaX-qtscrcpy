@@ -116,6 +116,9 @@ void InputSync::mouseEvent(DeviceTile *source, const QMouseEvent *event, const Q
     default:
         return;
     }
+    if (!targets.isEmpty()) {
+        recordMouse(event, showSize);
+    }
     for (const Target &t : qAsConst(targets)) {
         if (t.device) {
             t.device->mouseEvent(event, t.frameSize, showSize);
@@ -126,6 +129,7 @@ void InputSync::mouseEvent(DeviceTile *source, const QMouseEvent *event, const Q
 void InputSync::wheelEvent(DeviceTile *source, const QWheelEvent *event, const QSize &showSize)
 {
     m_lastSource = source;
+    recordWheel(event, showSize);
     const QList<Target> targets = mirrorTargets(source);
     for (const Target &t : targets) {
         if (t.device) {
@@ -137,6 +141,7 @@ void InputSync::wheelEvent(DeviceTile *source, const QWheelEvent *event, const Q
 void InputSync::keyEvent(DeviceTile *source, const QKeyEvent *event, const QSize &showSize)
 {
     m_lastSource = source;
+    recordKey(event);
     const QList<Target> targets = mirrorTargets(source);
     for (const Target &t : targets) {
         if (t.device) {
@@ -145,32 +150,57 @@ void InputSync::keyEvent(DeviceTile *source, const QKeyEvent *event, const QSize
     }
 }
 
-void InputSync::tileAction(DeviceTile *source, const std::function<void(qsc::IDevice *)> &action)
+// ---- named actions (also used by macro playback) ----------------------------
+
+bool InputSync::runAction(qsc::IDevice *d, const QString &name)
+{
+    if (!d) {
+        return false;
+    }
+    if (name == "back") {
+        d->postGoBack();
+    } else if (name == "home") {
+        d->postGoHome();
+    } else if (name == "appSwitch") {
+        d->postAppSwitch();
+    } else if (name == "power") {
+        d->postPower();
+    } else if (name == "volumeUp") {
+        d->postVolumeUp();
+    } else if (name == "volumeDown") {
+        d->postVolumeDown();
+    } else {
+        return false;
+    }
+    return true;
+}
+
+void InputSync::tileAction(DeviceTile *source, const QString &name)
 {
     m_lastSource = source;
+    record(MacroEvent::Kind::Action, name);
     const QList<Target> targets = mirrorTargets(source);
     for (const Target &t : targets) {
-        if (t.device) {
-            action(t.device.data());
-        }
+        runAction(t.device.data(), name);
     }
 }
 
-int InputSync::toTargets(const std::function<void(qsc::IDevice *)> &action)
+int InputSync::actionToTargets(const QString &name)
 {
     const QList<Target> targets = toolbarTargets();
+    if (!targets.isEmpty()) {
+        record(MacroEvent::Kind::Action, name);
+    }
     for (const Target &t : targets) {
-        if (t.device) {
-            action(t.device.data());
-        }
+        runAction(t.device.data(), name);
     }
     return targets.size();
 }
 
-int InputSync::sendText(const QString &text)
+void InputSync::sendTextToDevices(const QList<qsc::IDevice *> &devices, const QString &text)
 {
-    if (text.isEmpty()) {
-        return 0;
+    if (text.isEmpty() || devices.isEmpty()) {
+        return;
     }
     bool ascii = true;
     for (const QChar &c : text) {
@@ -179,14 +209,13 @@ int InputSync::sendText(const QString &text)
             break;
         }
     }
-
     if (ascii) {
-        return toTargets([&text](qsc::IDevice *d) {
+        for (qsc::IDevice *d : devices) {
             QString copy = text;
             d->postTextInput(copy);
-        });
+        }
+        return;
     }
-
     // The core sends SET_CLIPBOARD with the PC clipboard's text, so put our
     // text there for the duration of the call and restore the user's clipboard.
     QClipboard *board = QApplication::clipboard();
@@ -197,7 +226,108 @@ int InputSync::sendText(const QString &text)
         }
     }
     board->setText(text);
-    const int count = toTargets([](qsc::IDevice *d) { d->setDeviceClipboard(true); });
+    for (qsc::IDevice *d : devices) {
+        d->setDeviceClipboard(true);
+    }
     board->setMimeData(saved); // takes ownership
-    return count;
+}
+
+int InputSync::sendText(const QString &text)
+{
+    if (text.isEmpty()) {
+        return 0;
+    }
+    QList<qsc::IDevice *> devices;
+    for (const Target &t : toolbarTargets()) {
+        if (t.device) {
+            devices << t.device.data();
+        }
+    }
+    if (!devices.isEmpty()) {
+        record(MacroEvent::Kind::Text, text);
+    }
+    sendTextToDevices(devices, text);
+    return devices.size();
+}
+
+// ---- macro recording ------------------------------------------------------------
+
+void InputSync::startRecording()
+{
+    m_recording = true;
+    m_recorded.clear();
+    m_recordClock.start();
+    emit recordingChanged(true);
+}
+
+QList<MacroEvent> InputSync::stopRecording()
+{
+    m_recording = false;
+    emit recordingChanged(false);
+    QList<MacroEvent> out;
+    out.swap(m_recorded);
+    return out;
+}
+
+void InputSync::append(MacroEvent e)
+{
+    e.t = m_recordClock.elapsed();
+    m_recorded.append(e);
+    emit recordedCountChanged(m_recorded.size());
+}
+
+void InputSync::record(MacroEvent::Kind kind, const QString &text)
+{
+    if (!m_recording) {
+        return;
+    }
+    MacroEvent e;
+    e.kind = kind;
+    e.text = text;
+    append(e);
+}
+
+void InputSync::recordMouse(const QMouseEvent *event, const QSize &showSize)
+{
+    if (!m_recording || showSize.isEmpty()) {
+        return;
+    }
+    MacroEvent e;
+    e.kind = MacroEvent::Kind::Mouse;
+    e.qtType = event->type();
+    e.x = qBound(0.0, event->localPos().x() / showSize.width(), 1.0);
+    e.y = qBound(0.0, event->localPos().y() / showSize.height(), 1.0);
+    e.button = event->button();
+    e.buttons = static_cast<int>(event->buttons());
+    e.modifiers = static_cast<int>(event->modifiers());
+    append(e);
+}
+
+void InputSync::recordWheel(const QWheelEvent *event, const QSize &showSize)
+{
+    if (!m_recording || showSize.isEmpty()) {
+        return;
+    }
+    MacroEvent e;
+    e.kind = MacroEvent::Kind::Wheel;
+    e.x = qBound(0.0, event->position().x() / showSize.width(), 1.0);
+    e.y = qBound(0.0, event->position().y() / showSize.height(), 1.0);
+    e.angleDelta = event->angleDelta();
+    e.modifiers = static_cast<int>(event->modifiers());
+    append(e);
+}
+
+void InputSync::recordKey(const QKeyEvent *event)
+{
+    if (!m_recording) {
+        return;
+    }
+    MacroEvent e;
+    e.kind = MacroEvent::Kind::Key;
+    e.qtType = event->type();
+    e.key = event->key();
+    e.modifiers = static_cast<int>(event->modifiers());
+    e.text = event->text();
+    e.autoRepeat = event->isAutoRepeat();
+    append(e);
 }
