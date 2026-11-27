@@ -221,6 +221,8 @@ void installTranslator()
         language = QLocale::Japanese;
     } else if (Config::getInstance().getLanguage() == "ko_KR") {
         language = QLocale::Korean;
+    } else if (Config::getInstance().getLanguage() == "tr_TR") {
+        language = QLocale::Turkish; // pandaX
     }
 
     QString languagePath = ":/i18n/";
@@ -233,6 +235,9 @@ void installTranslator()
         break;
     case QLocale::Korean:
         languagePath += "ko_KR.qm";
+        break;
+    case QLocale::Turkish: // pandaX
+        languagePath += "tr_TR.qm";
         break;
     case QLocale::English:
     default:

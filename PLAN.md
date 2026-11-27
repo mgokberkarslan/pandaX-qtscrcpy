@@ -101,6 +101,26 @@ Bu maddeler "tahmin" değil, kodda görülen durumlar. Her biri **önce ölçül
 4. **Toplu uygulama yönetimi:** Panel + toplu ADB işleri + sonuç tablosu.
 5. **Performans ve gecikme (3.6):** Önce ölçüm altyapısı + temel ölçüm. Sonra sırayla: #8 akış ayarları → #3 TCP_NODELAY + #6 decoder bayrakları → #1 GL yüklemesini paintGL'e taşıma → #2 kontrol thread'i → #4 hareket birleştirme → #5 D3D11VA → #7 tek GL bağlamı. Her adımda ölç ve `docs/perf.md`'ye yaz.
 6. **Kolaylık:** Otomatik bağlanma, kablosuza geçiş, Türkçe arayüz, paketleme (`windeployqt` + adb + scrcpy-server tek klasör/zip).
+7. **Gruplar, makrolar, zamanlanmış görevler** (MVP sonrası, ayrıntı 3.7).
+
+### 3.7 Aşama 7 ayrıntıları
+**Gruplar (kaydedilebilir telefon kümeleri)**
+- Seçili telefonları adlı bir grup olarak kaydet (seri numaralarıyla). Araç çubuğundaki grup listesinden seçince o telefonlar seçilir.
+- Grup sil / üzerine yaz. Gruplar program kapanınca kaybolmaz (ayar dosyasında saklanır).
+- Gruptaki bağlı olmayan telefonlar sessizce atlanır, durum çubuğunda "x/y telefon bulundu" gösterilir.
+
+**Makro kaydet / oynat**
+- Kayıt: bir karoya yapılan dokunma, sürükleme, tekerlek, tuş, araç çubuğu tuşları (Geri/Ana ekran/…) ve metin gönderme zaman damgasıyla kaydedilir.
+- Konumlar ekran oranı olarak (0–1) saklanır; farklı çözünürlükteki telefonlarda oransal oynatılır.
+- Oynatma: seçili telefonlara (ya da bir gruba), tekrar sayısı ve hız çarpanı ile. Durdur düğmesi her an çalışır; durdurulunca basılı kalan dokunma bırakılır.
+- Makrolar JSON dosyası olarak saklanır (yeniden adlandır, sil).
+
+**Zamanlanmış görevler**
+- Görev = makro + hedef (grup ya da seçili telefonlar) + zaman (bir kez: tarih/saat; her gün: saat) + açık/kapalı.
+- Program açıkken çalışır; kaçırılan görev (program kapalıyken) atlanır ve bir sonraki zamana kurulur.
+- Son çalışma zamanı ve sonucu listede gösterilir.
+
+**Test:** Makro JSON okuma/yazma, oynatma sırası/zamanlaması ve görev zaman hesabı için otomatik testler (`tests/`); arayüz telefonsuz deneme karolarıyla, oynatma telefonla denenir.
 
 ## 5. Riskler ve notlar
 - **Submodule:** Çekirdek değişikliği gerekirse `QtScrcpyCore`'u da çatalla ve `.gitmodules` URL'sini kendi çatalına çevir. URL şu an SSH (`git@github.com:`), gerekirse HTTPS'e çevir.

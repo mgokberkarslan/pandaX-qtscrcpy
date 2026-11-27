@@ -30,6 +30,8 @@ public:
 
     // Install APKs / push other files to the given phones (used by drag & drop).
     void installOrPush(const QList<Phone> &phones, const QStringList &files);
+    // Re-read concurrency / push folder from PandaSettings.
+    void applySettings();
 
 signals:
     void message(const QString &text);

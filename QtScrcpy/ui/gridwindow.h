@@ -3,8 +3,10 @@
 #ifndef GRIDWINDOW_H
 #define GRIDWINDOW_H
 
+#include <QDateTime>
 #include <QMainWindow>
 #include <QMap>
+#include <QSet>
 #include <QPointer>
 #include <QStringList>
 #include <QTimer>
@@ -50,6 +52,12 @@ private:
     void onDeviceConnected(bool success, const QString &serial, const QString &deviceName, const QSize &size);
     void onDeviceDisconnected(const QString &serial);
     void onAdbResult(qsc::AdbProcess::ADB_EXEC_RESULT result);
+    void pollDevices();
+    void pollDevicesNow();
+    bool shouldQueue(const QString &serial, const QStringList &adbSerials, bool manual) const;
+    void noteFailure(const QString &serial);
+    void switchSelectedToWireless();
+    void switchToWireless(const QString &serial);
     void connectNextInQueue();
     void finishPending(const QString &serial);
     qsc::DeviceParams gridParams(const QString &serial);
@@ -89,6 +97,17 @@ private:
     QString m_pendingSerial;
     QTimer m_pendingTimeout;
     quint16 m_nextPort = 27183;
+
+    // Auto connect / reconnect (plan 3.5)
+    QTimer m_pollTimer;
+    bool m_manualScan = false;
+    int m_lastUnauthorized = 0;
+    QSet<QString> m_userRemoved;            // closed with ✕: no auto reconnect
+    QMap<QString, int> m_failCount;         // consecutive failed attempts
+    QMap<QString, QDateTime> m_retryAt;     // back-off before the next attempt
+    QMap<QString, QString> m_usbToWireless; // usb serial -> "ip:5555"
+    QSet<QString> m_selectOnConnect;        // keep selection across the Wi-Fi switch
+    QSet<QString> m_forceConnect;           // connect even if auto connect is off
 };
 
 #endif // GRIDWINDOW_H

@@ -23,6 +23,8 @@
 #include "appmanagerpanel.h"
 #include "config.h"
 #include "devicetile.h"
+#include "pandasettings.h"
+#include "settingsdialog.h"
 #include "gridwindow.h"
 #include "../groupcontroller/inputsync.h"
 
@@ -35,10 +37,6 @@ constexpr int kMaxTileWidth = 480;
 constexpr int kDefaultTileWidth = 180;
 constexpr int kConnectTimeoutMs = 20000;
 
-// Grid defaults from plan 3.4: small, low-bitrate streams so many phones fit.
-constexpr quint16 kGridMaxSize = 640;
-constexpr quint32 kGridBitRate = 2000000;
-constexpr quint32 kGridMaxFps = 20;
 
 QString resolveServerPath()
 {
@@ -77,8 +75,12 @@ GridWindow::GridWindow(QWidget *settingsWindow, QWidget *parent)
         tile->setConnected(false);
     }
 
-    // Connect the phones that are already plugged in.
+    // Connect the phones that are already plugged in, then keep watching adb
+    // for newly plugged / dropped phones (plan 3.5).
     QTimer::singleShot(500, this, &GridWindow::connectAllPhones);
+    m_pollTimer.setInterval(3000);
+    connect(&m_pollTimer, &QTimer::timeout, this, &GridWindow::pollDevices);
+    m_pollTimer.start();
 }
 
 GridWindow::~GridWindow()
@@ -160,12 +162,15 @@ void GridWindow::buildUi()
     auto *spacer = new QWidget(tb);
     spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     tb->addWidget(spacer);
-    tb->addAction(tr("Bağlantı ve ayarlar"), this, [this]() {
-        if (m_settingsWindow) {
-            m_settingsWindow->show();
-            m_settingsWindow->raise();
-            m_settingsWindow->activateWindow();
-        }
+    tb->addAction(tr("Kablosuza geçir"), this, &GridWindow::switchSelectedToWireless)
+        ->setToolTip(tr("Seçili USB telefonları Wi-Fi bağlantısına geçirir (telefon ve bilgisayar aynı ağda olmalı)"));
+    tb->addAction(tr("Ayarlar"), this, [this]() {
+        SettingsDialog dlg(m_settingsWindow, this);
+        connect(&dlg, &SettingsDialog::settingsSaved, this, [this]() {
+            m_appPanel->applySettings();
+            statusBar()->showMessage(tr("Ayarlar kaydedildi."), 3000);
+        });
+        dlg.exec();
     });
 
     // Second row: phone keys and text input for the selected phones.
@@ -268,15 +273,63 @@ void GridWindow::connectAllPhones()
     if (m_adb.isRuning()) {
         return;
     }
+    // A manual scan also brings back phones the user removed and retries
+    // phones that are in back-off after failed attempts.
+    m_manualScan = true;
+    m_userRemoved.clear();
+    m_retryAt.clear();
+    m_failCount.clear();
     m_statusLabel->setText(tr("Telefonlar aranıyor…"));
     m_adb.execute("", QStringList() << "devices");
 }
 
+void GridWindow::pollDevices()
+{
+    const PandaSettings &s = PandaSettings::instance();
+    if ((!s.autoConnect() && !s.autoReconnect()) || m_adb.isRuning()) {
+        return;
+    }
+    m_manualScan = false;
+    m_adb.execute("", QStringList() << "devices");
+}
+
+bool GridWindow::shouldQueue(const QString &serial, const QStringList &adbSerials, bool manual) const
+{
+    if (qsc::IDeviceManage::getInstance().getDevice(serial) || serial == m_pendingSerial
+        || m_connectQueue.contains(serial)) {
+        return false;
+    }
+    // A phone switched to Wi-Fi is also still listed over USB: use one link only.
+    const QString wireless = m_usbToWireless.value(serial);
+    if (!wireless.isEmpty() && (adbSerials.contains(wireless) || qsc::IDeviceManage::getInstance().getDevice(wireless))) {
+        return false;
+    }
+    if (manual || m_forceConnect.contains(serial)) {
+        return true;
+    }
+    if (m_userRemoved.contains(serial)) {
+        return false;
+    }
+    const bool known = m_tiles.contains(serial);
+    if (known && !PandaSettings::instance().autoReconnect()) {
+        return false;
+    }
+    if (!known && !PandaSettings::instance().autoConnect()) {
+        return false;
+    }
+    const QDateTime retry = m_retryAt.value(serial);
+    return !retry.isValid() || QDateTime::currentDateTime() >= retry;
+}
+
 void GridWindow::onAdbResult(qsc::AdbProcess::ADB_EXEC_RESULT result)
 {
+    const bool manual = m_manualScan;
     if (result == qsc::AdbProcess::AER_ERROR_START || result == qsc::AdbProcess::AER_ERROR_MISSING_BINARY
         || result == qsc::AdbProcess::AER_ERROR_EXEC) {
-        m_statusLabel->setText(tr("adb çalıştırılamadı: %1").arg(m_adb.getErrorOut().trimmed()));
+        if (manual) {
+            statusBar()->showMessage(tr("adb çalıştırılamadı: %1").arg(m_adb.getErrorOut().trimmed()), 8000);
+        }
+        updateStatus();
         return;
     }
     if (result != qsc::AdbProcess::AER_SUCCESS_EXEC) {
@@ -284,11 +337,10 @@ void GridWindow::onAdbResult(qsc::AdbProcess::ADB_EXEC_RESULT result)
     }
 
     const QStringList serials = m_adb.getDevicesSerialFromStdOut();
-    const int unauthorized = m_adb.getStdOut().count("\tunauthorized");
+    const int unauthorized = m_adb.getStdOut().count("unauthorized");
     int added = 0;
     for (const QString &serial : serials) {
-        const bool connected = qsc::IDeviceManage::getInstance().getDevice(serial);
-        if (connected || serial == m_pendingSerial || m_connectQueue.contains(serial)) {
+        if (!shouldQueue(serial, serials, manual)) {
             continue;
         }
         m_connectQueue.append(serial);
@@ -296,15 +348,24 @@ void GridWindow::onAdbResult(qsc::AdbProcess::ADB_EXEC_RESULT result)
         ++added;
     }
     updateStatus();
-    if (unauthorized > 0) {
+    if (unauthorized > 0 && (manual || unauthorized != m_lastUnauthorized)) {
         statusBar()->showMessage(tr("%1 telefon izin bekliyor: telefonda \"USB hata ayıklamaya izin ver\" "
                                     "sorusunu onaylayın.").arg(unauthorized), 10000);
-    } else if (serials.isEmpty()) {
+    } else if (manual && serials.isEmpty()) {
         statusBar()->showMessage(tr("adb hiçbir telefon bulamadı."), 5000);
-    } else if (added == 0) {
+    } else if (manual && added == 0) {
         statusBar()->showMessage(tr("Tüm telefonlar zaten bağlı."), 3000);
     }
+    m_lastUnauthorized = unauthorized;
     connectNextInQueue();
+}
+
+void GridWindow::noteFailure(const QString &serial)
+{
+    // Back off 3 s, 6 s, 12 s … up to 60 s so a broken phone does not spin.
+    const int n = ++m_failCount[serial];
+    const int delay = qMin(60, 3 << qMin(n - 1, 5));
+    m_retryAt.insert(serial, QDateTime::currentDateTime().addSecs(delay));
 }
 
 qsc::DeviceParams GridWindow::gridParams(const QString &serial)
@@ -319,9 +380,10 @@ qsc::DeviceParams GridWindow::gridParams(const QString &serial)
     params.codecOptions = cfg.getCodecOptions();
     params.codecName = cfg.getCodecName();
     params.renderExpiredFrames = cfg.getRenderExpiredFrames();
-    params.maxSize = kGridMaxSize;
-    params.bitRate = kGridBitRate;
-    params.maxFps = kGridMaxFps;
+    const PandaSettings &ps = PandaSettings::instance();
+    params.maxSize = static_cast<quint16>(ps.gridMaxSize());
+    params.bitRate = static_cast<quint32>(ps.gridBitRateMbps()) * 1000000u;
+    params.maxFps = static_cast<quint32>(ps.gridMaxFps());
     params.display = true;
     params.useReverse = true;
     params.scid = QRandomGenerator::global()->bounded(1, 10000) & 0x7FFFFFFF;
@@ -341,8 +403,11 @@ void GridWindow::connectNextInQueue()
         if (qsc::IDeviceManage::getInstance().connectDevice(gridParams(serial))) {
             m_pendingSerial = serial;
             m_pendingTimeout.start(kConnectTimeoutMs);
-        } else if (auto *tile = m_tiles.value(serial)) {
-            tile->setConnected(false);
+        } else {
+            noteFailure(serial);
+            if (auto *tile = m_tiles.value(serial)) {
+                tile->setConnected(false);
+            }
         }
     }
     updateStatus();
@@ -372,8 +437,17 @@ void GridWindow::onDeviceConnected(bool success, const QString &serial, const QS
         if (auto device = qsc::IDeviceManage::getInstance().getDevice(serial)) {
             device->registerDeviceObserver(tile);
         }
-    } else if (auto *tile = m_tiles.value(serial)) {
-        tile->setConnected(false);
+        if (m_selectOnConnect.remove(serial)) {
+            tile->setSelected(true);
+        }
+        m_forceConnect.remove(serial);
+        m_failCount.remove(serial);
+        m_retryAt.remove(serial);
+    } else {
+        noteFailure(serial);
+        if (auto *tile = m_tiles.value(serial)) {
+            tile->setConnected(false);
+        }
     }
     finishPending(serial);
     updateStatus();
@@ -387,8 +461,100 @@ void GridWindow::onDeviceDisconnected(const QString &serial)
         }
         tile->setConnected(false);
     }
+    // Give the phone a moment (e.g. USB re-enumeration) before reconnecting.
+    m_retryAt.insert(serial, QDateTime::currentDateTime().addSecs(2));
+    if (serial == m_pendingSerial) {
+        noteFailure(serial);
+    }
     finishPending(serial);
     updateStatus();
+}
+
+// ---- Wi-Fi switch -----------------------------------------------------------
+
+void GridWindow::switchSelectedToWireless()
+{
+    QStringList usb;
+    for (const QString &serial : qAsConst(m_order)) {
+        DeviceTile *t = m_tiles.value(serial);
+        // Wireless serials look like "192.168.1.20:5555".
+        if (t && t->isSelected() && !serial.contains(':') && !serial.startsWith("demo-")) {
+            usb << serial;
+        }
+    }
+    if (usb.isEmpty()) {
+        statusBar()->showMessage(tr("Kablosuza geçirmek için USB ile bağlı en az bir telefon seçin."), 5000);
+        return;
+    }
+    statusBar()->showMessage(tr("%1 telefon kablosuza geçiriliyor…").arg(usb.size()), 5000);
+    for (const QString &serial : usb) {
+        switchToWireless(serial);
+    }
+}
+
+void GridWindow::switchToWireless(const QString &serial)
+{
+    // 1) read the Wi-Fi IP, 2) adb tcpip 5555, 3) adb connect ip:5555.
+    auto *step = new qsc::AdbProcess(this);
+    auto fail = [this, serial, step](const QString &why) {
+        statusBar()->showMessage(tr("%1: kablosuza geçilemedi (%2)").arg(serial, why), 8000);
+        step->deleteLater();
+    };
+    connect(step, &qsc::AdbProcess::adbProcessResult, this, [this, serial, step, fail](qsc::AdbProcess::ADB_EXEC_RESULT r) {
+        if (r == qsc::AdbProcess::AER_SUCCESS_START) {
+            return;
+        }
+        const QStringList args = step->arguments();
+        if (r != qsc::AdbProcess::AER_SUCCESS_EXEC) {
+            fail(step->getErrorOut().trimmed().isEmpty() ? tr("adb hatası") : step->getErrorOut().trimmed());
+            return;
+        }
+        if (args.contains("wlan0")) {
+            const QString ip = step->getDeviceIPFromStdOut();
+            if (ip.isEmpty()) {
+                fail(tr("Wi-Fi IP adresi alınamadı; telefon Wi-Fi'ye bağlı mı?"));
+                return;
+            }
+            step->setProperty("ip", ip);
+            step->execute(serial, {"tcpip", "5555"});
+        } else if (args.contains("tcpip")) {
+            // adbd restarts in TCP mode; give it a moment before connecting.
+            QTimer::singleShot(2000, step, [step]() {
+                step->execute("", {"connect", step->property("ip").toString() + ":5555"});
+            });
+        } else if (args.contains("connect")) {
+            const QString addr = step->property("ip").toString() + ":5555";
+            const QString out = step->getStdOut();
+            if (!out.contains("connected to")) {
+                fail(out.trimmed().isEmpty() ? tr("bağlanamadı") : out.trimmed());
+                return;
+            }
+            m_usbToWireless.insert(serial, addr);
+            m_forceConnect.insert(addr); // connect it even if auto connect is off
+            DeviceTile *old = m_tiles.value(serial);
+            if (old && old->isSelected()) {
+                m_selectOnConnect.insert(addr);
+            }
+            // The USB session ended when adbd restarted; the same phone comes
+            // back as a new tile over Wi-Fi.
+            removeTile(serial);
+            m_userRemoved.remove(serial);
+            statusBar()->showMessage(tr("%1 kablosuza geçti: %2. USB kablosunu çıkarabilirsiniz.").arg(serial, addr), 8000);
+            step->deleteLater();
+            QTimer::singleShot(300, this, &GridWindow::pollDevicesNow);
+        }
+    });
+    step->execute(serial, {"shell", "ip", "-f", "inet", "addr", "show", "wlan0"});
+}
+
+void GridWindow::pollDevicesNow()
+{
+    if (m_adb.isRuning()) {
+        QTimer::singleShot(500, this, &GridWindow::pollDevicesNow);
+        return;
+    }
+    m_manualScan = false;
+    m_adb.execute("", QStringList() << "devices");
 }
 
 // ---- tiles & layout ---------------------------------------------------------
@@ -442,6 +608,8 @@ void GridWindow::removeTile(const QString &serial)
         leaveFocus();
     }
     m_connectQueue.removeAll(serial);
+    // Removed by the user: auto connect leaves it alone until "Telefonları bağla".
+    m_userRemoved.insert(serial);
     if (auto device = qsc::IDeviceManage::getInstance().getDevice(serial)) {
         device->deRegisterDeviceObserver(tile);
         qsc::IDeviceManage::getInstance().disconnectDevice(serial);

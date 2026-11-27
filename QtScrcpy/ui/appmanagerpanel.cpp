@@ -16,10 +16,9 @@
 #include <algorithm>
 
 #include "appmanagerpanel.h"
+#include "pandasettings.h"
 
 namespace {
-// Batch file pushes go to the Download folder (plan 3.3).
-const char *kPushDir = "/sdcard/Download/";
 
 enum Column { ColPhone = 0, ColOperation, ColStatus, ColMessage, ColCount };
 
@@ -107,7 +106,7 @@ void AppManagerPanel::buildUi()
                               "APK'yı pencereye sürükleyip bırakarak da kurabilirsiniz."));
     connect(installBtn, &QPushButton::clicked, this, &AppManagerPanel::chooseApks);
     auto *pushBtn = new QPushButton(tr("Dosya gönder…"), filesBox);
-    pushBtn->setToolTip(tr("Seçilen dosyaları telefonların %1 klasörüne kopyalar").arg(kPushDir));
+    pushBtn->setToolTip(tr("Seçilen dosyaları telefonların %1 klasörüne kopyalar").arg(PandaSettings::instance().pushDir()));
     connect(pushBtn, &QPushButton::clicked, this, &AppManagerPanel::choosePushFiles);
     fl->addWidget(installBtn);
     fl->addWidget(pushBtn);
@@ -188,9 +187,13 @@ void AppManagerPanel::buildUi()
     bottom->addWidget(new QLabel(tr("Aynı anda:"), resBox));
     m_concurrency = new QSpinBox(resBox);
     m_concurrency->setRange(1, 50);
+    m_batch.setMaxConcurrent(PandaSettings::instance().batchConcurrency());
     m_concurrency->setValue(m_batch.maxConcurrent());
     m_concurrency->setToolTip(tr("Aynı anda işlem yapılan telefon sayısı. USB hub'ı zorlamamak için düşük tutun."));
-    connect(m_concurrency, QOverload<int>::of(&QSpinBox::valueChanged), &m_batch, &BatchAdb::setMaxConcurrent);
+    connect(m_concurrency, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int v) {
+        m_batch.setMaxConcurrent(v);
+        PandaSettings::instance().setBatchConcurrency(v);
+    });
     bottom->addWidget(m_concurrency);
     auto *cancelBtn = new QPushButton(tr("Bekleyenleri iptal et"), resBox);
     connect(cancelBtn, &QPushButton::clicked, &m_batch, &BatchAdb::cancelPending);
@@ -202,6 +205,11 @@ void AppManagerPanel::buildUi()
     root->addWidget(resBox, 3);
 
     updateSummary();
+}
+
+void AppManagerPanel::applySettings()
+{
+    m_concurrency->setValue(PandaSettings::instance().batchConcurrency());
 }
 
 QList<AppManagerPanel::Phone> AppManagerPanel::requireTargets()
@@ -240,7 +248,7 @@ void AppManagerPanel::choosePushFiles()
     for (const Phone &p : phones) {
         for (const QString &f : files) {
             m_batch.addJob(p.first, tr("Gönder: %1").arg(QFileInfo(f).fileName()),
-                           {"push", QFileInfo(f).absoluteFilePath(), QString(kPushDir) + QFileInfo(f).fileName()});
+                           {"push", QFileInfo(f).absoluteFilePath(), PandaSettings::instance().pushDir() + QFileInfo(f).fileName()});
         }
     }
 }
@@ -261,7 +269,7 @@ void AppManagerPanel::installOrPush(const QList<Phone> &phones, const QStringLis
                                {"install", "-r", "-g", info.absoluteFilePath()}, BatchAdb::Check::OutputSuccess);
             } else {
                 m_batch.addJob(p.first, tr("Gönder: %1").arg(info.fileName()),
-                               {"push", info.absoluteFilePath(), QString(kPushDir) + info.fileName()});
+                               {"push", info.absoluteFilePath(), PandaSettings::instance().pushDir() + info.fileName()});
             }
         }
     }

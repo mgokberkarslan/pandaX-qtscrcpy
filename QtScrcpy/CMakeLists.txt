@@ -193,6 +193,8 @@ set(QC_UI_SOURCES
     ui/devicetile.cpp
     ui/appmanagerpanel.h
     ui/appmanagerpanel.cpp
+    ui/settingsdialog.h
+    ui/settingsdialog.cpp
     render/qyuvopenglwidget.h
     render/qyuvopenglwidget.cpp
 )
@@ -215,6 +217,8 @@ set(QC_UTIL_SOURCES
     # pandaX batch adb jobs
     util/batchadb.h
     util/batchadb.cpp
+    util/pandasettings.h
+    util/pandasettings.cpp
     util/mousetap/mousetap.h
     util/mousetap/mousetap.cpp
     util/singleinstance.h

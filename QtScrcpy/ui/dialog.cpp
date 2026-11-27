@@ -445,6 +445,7 @@ void Dialog::initAdvancedConfigUi(QWidget *parent)
     m_configLanguageBox->addItem("English", "en_US");
     m_configLanguageBox->addItem("日本語", "ja_JP");
     m_configLanguageBox->addItem("한국어", "ko_KR");
+    m_configLanguageBox->addItem("Türkçe", "tr_TR"); // pandaX
     layout->addRow(tr("Language"), m_configLanguageBox);
 
     m_configTitleEdit = new QLineEdit(group);
