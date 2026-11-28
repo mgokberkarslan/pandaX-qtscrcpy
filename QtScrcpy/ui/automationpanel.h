@@ -31,8 +31,17 @@ public:
 
     explicit AutomationPanel(Host host, QWidget *parent = nullptr);
 
+    // Pages for the window's side drawer.
+    QWidget *groupsPage() const { return m_groupsPage; }
+    QWidget *automationPage() const { return m_automationPage; }
+
+public slots:
+    void refreshGroups();
+    void refreshMacros();
+
 signals:
     void message(const QString &text);
+    void groupsChanged();
 
 private:
     QWidget *buildGroupsTab();
@@ -40,14 +49,12 @@ private:
     QWidget *buildSchedulesTab();
 
     // groups
-    void refreshGroups();
     void saveSelectionAsGroup();
     void applyGroup(const QString &name);
     void refreshTargetCombos();
     QStringList resolveTarget(const QString &target) const;
 
     // macros
-    void refreshMacros();
     QString selectedMacro() const;
     void toggleRecording();
     bool playMacro(const QString &name, const QString &target, int repeat, double speed, QString *why);
@@ -67,6 +74,8 @@ private:
     Scheduler m_scheduler;
     QString m_runningTaskId; // scheduled task whose macro is playing
 
+    QWidget *m_groupsPage = nullptr;
+    QWidget *m_automationPage = nullptr;
     QListWidget *m_groupList = nullptr;
     QListWidget *m_macroList = nullptr;
     QPushButton *m_recordBtn = nullptr;

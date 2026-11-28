@@ -45,6 +45,10 @@ public:
     // when nothing is selected. Returns how many phones received it.
     int actionToTargets(const QString &name);
 
+    // Explicit targets (the right-click menu): returns how many phones got it.
+    int runActionOn(const QStringList &serials, const QString &name);
+    int sendTextTo(const QStringList &serials, const QString &text);
+
     // Sends text to the toolbar targets. ASCII goes through INJECT_TEXT;
     // other text (Turkish letters, emoji) through SET_CLIPBOARD + paste.
     int sendText(const QString &text);
@@ -70,10 +74,11 @@ private:
     };
     QList<Target> mirrorTargets(DeviceTile *source) const;
     QList<Target> toolbarTargets() const;
+    QList<qsc::IDevice *> devicesFor(const QStringList &serials) const;
     static Target targetFor(DeviceTile *tile);
 
     QList<QPointer<DeviceTile>> m_tiles;
-    bool m_enabled = false;
+    bool m_enabled = true; // sync is always on (user decision); there is no toggle in the UI
     QPointer<DeviceTile> m_lastSource;
 
     // Phones that received the current press; moves and the release go to the

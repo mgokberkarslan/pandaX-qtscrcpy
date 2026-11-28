@@ -57,19 +57,58 @@ QList<InputSync::Target> InputSync::mirrorTargets(DeviceTile *source) const
     if (self.device) {
         targets.append(self);
     }
-    if (!m_enabled) {
+    // Sync is always on, but only for the selection: input on a selected phone
+    // goes to every selected phone; input on an unselected phone stays there.
+    if (!m_enabled || !source || !source->isSelected()) {
         return targets;
     }
+    QSet<QString> seen{source->serial()}; // a big-view tile and its grid twin are one phone
     for (const auto &tile : m_tiles) {
-        if (!tile || tile == source || !tile->isSelected()) {
+        if (!tile || tile == source || !tile->isSelected() || seen.contains(tile->serial())) {
             continue;
         }
         Target t = targetFor(tile);
         if (t.device) {
+            seen.insert(tile->serial());
             targets.append(t);
         }
     }
     return targets;
+}
+
+QList<qsc::IDevice *> InputSync::devicesFor(const QStringList &serials) const
+{
+    QList<qsc::IDevice *> out;
+    for (const QString &s : serials) {
+        auto dev = qsc::IDeviceManage::getInstance().getDevice(s);
+        if (dev) {
+            out << dev.data();
+        }
+    }
+    return out;
+}
+
+int InputSync::runActionOn(const QStringList &serials, const QString &name)
+{
+    const QList<qsc::IDevice *> devices = devicesFor(serials);
+    if (!devices.isEmpty()) {
+        record(MacroEvent::Kind::Action, name);
+    }
+    for (qsc::IDevice *d : devices) {
+        runAction(d, name);
+    }
+    return devices.size();
+}
+
+int InputSync::sendTextTo(const QStringList &serials, const QString &text)
+{
+    const QList<qsc::IDevice *> devices = devicesFor(serials);
+    if (text.isEmpty() || devices.isEmpty()) {
+        return 0;
+    }
+    record(MacroEvent::Kind::Text, text);
+    sendTextToDevices(devices, text);
+    return devices.size();
 }
 
 QList<InputSync::Target> InputSync::toolbarTargets() const

@@ -1,27 +1,29 @@
-// pandaX: simple settings window. The original QtScrcpy window stays
-// reachable through "Gelişmiş ayarlar…". New file (not part of upstream).
-#ifndef SETTINGSDIALOG_H
-#define SETTINGSDIALOG_H
+// pandaX: settings shown in the window's side panel (was a dialog). The
+// original QtScrcpy window stays reachable through "Gelişmiş ayarlar…".
+// New file (not part of upstream QtScrcpy).
+#ifndef SETTINGSPANEL_H
+#define SETTINGSPANEL_H
 
-#include <QDialog>
 #include <QPointer>
+#include <QWidget>
 
 class QCheckBox;
 class QComboBox;
 class QLineEdit;
 class QSpinBox;
 
-class SettingsDialog : public QDialog
+class SettingsPanel : public QWidget
 {
     Q_OBJECT
 public:
-    explicit SettingsDialog(QWidget *advancedWindow, QWidget *parent = nullptr);
+    explicit SettingsPanel(QWidget *advancedWindow, QWidget *parent = nullptr);
+
+    void load();
 
 signals:
     void settingsSaved();
 
 private:
-    void load();
     void save();
 
     QPointer<QWidget> m_advanced;
@@ -35,4 +37,4 @@ private:
     QComboBox *m_language = nullptr;
 };
 
-#endif // SETTINGSDIALOG_H
+#endif // SETTINGSPANEL_H

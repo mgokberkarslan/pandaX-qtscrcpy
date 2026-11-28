@@ -67,19 +67,16 @@ QString when(const ScheduledTask &t)
 
 AutomationPanel::AutomationPanel(Host host, QWidget *parent) : QWidget(parent), m_host(std::move(host))
 {
-    setStyleSheet("QLabel { border: none; background: transparent; }");
-    auto *root = new QVBoxLayout(this);
-    root->setContentsMargins(4, 4, 4, 4);
-    auto *tabs = new QTabWidget(this);
-    tabs->addTab(buildGroupsTab(), tr("Gruplar"));
+    // The panel itself is never shown: its pages go into the window's side drawer
+    // ("Gruplar" and "Otomasyon" in the left rail).
+    m_groupsPage = buildGroupsTab();
+    auto *tabs = new QTabWidget();
     tabs->addTab(buildMacrosTab(), tr("Makrolar"));
     tabs->addTab(buildSchedulesTab(), tr("Zamanlanmış"));
-    root->addWidget(tabs);
-    // Re-read groups/macros when a tab is opened (files may change outside).
+    m_automationPage = tabs;
+    // Re-read macros when the tab is opened (files may change outside).
     connect(tabs, &QTabWidget::currentChanged, this, [this](int index) {
-        if (index == 0) {
-            refreshGroups();
-        } else if (index == 1 && !m_player.isPlaying()) {
+        if (index == 0 && !m_player.isPlaying()) {
             refreshMacros();
         }
     });
@@ -170,6 +167,7 @@ void AutomationPanel::refreshGroups()
         item->setToolTip(it.value().join("\n"));
     }
     refreshTargetCombos();
+    emit groupsChanged();
 }
 
 void AutomationPanel::saveSelectionAsGroup()

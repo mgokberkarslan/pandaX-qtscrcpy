@@ -193,8 +193,14 @@ set(QC_UI_SOURCES
     ui/devicetile.cpp
     ui/appmanagerpanel.h
     ui/appmanagerpanel.cpp
-    ui/settingsdialog.h
-    ui/settingsdialog.cpp
+    ui/settingspanel.h
+    ui/settingspanel.cpp
+    ui/pxstyle.h
+    ui/pxstyle.cpp
+    ui/actionmenu.h
+    ui/actionmenu.cpp
+    ui/bigview.h
+    ui/bigview.cpp
     ui/automationpanel.h
     ui/automationpanel.cpp
     # pandaX stage 7: macros and schedules

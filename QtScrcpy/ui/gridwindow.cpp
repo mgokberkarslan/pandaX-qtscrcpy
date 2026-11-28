@@ -1,43 +1,68 @@
 // pandaX: single main window that shows every connected phone as a live tile.
-// New file (not part of upstream QtScrcpy).
-#include <QAction>
+// New file (not part of upstream QtScrcpy). Layout follows the approved
+// mockup: left rail, one top bar, the grid, a side drawer, a status footer.
 #include <QApplication>
+#include <QButtonGroup>
 #include <QCloseEvent>
+#include <QComboBox>
 #include <QCoreApplication>
 #include <QDebug>
-#include <QDockWidget>
+#include <QDir>
 #include <QDragEnterEvent>
 #include <QDropEvent>
+#include <QFileDialog>
 #include <QFileInfo>
-#include <QMimeData>
+#include <QHBoxLayout>
+#include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMenu>
+#include <QMessageBox>
+#include <QMimeData>
+#include <QPushButton>
 #include <QRandomGenerator>
+#include <QRubberBand>
 #include <QScrollArea>
 #include <QScrollBar>
-#include <QSlider>
+#include <QStackedWidget>
+#include <QStandardPaths>
 #include <QStatusBar>
-#include <QToolBar>
+#include <QThread>
+#include <QToolButton>
 #include <QVBoxLayout>
+#include <QWheelEvent>
+#include <climits>
+#include <cmath>
+#include <functional>
 
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <Windows.h>
+#include <psapi.h>
+#endif
+
+#include "actionmenu.h"
 #include "appmanagerpanel.h"
 #include "automationpanel.h"
+#include "bigview.h"
 #include "config.h"
 #include "devicetile.h"
-#include "pandasettings.h"
-#include "settingsdialog.h"
 #include "gridwindow.h"
+#include "pandasettings.h"
+#include "pxstyle.h"
+#include "settingspanel.h"
 #include "../groupcontroller/inputsync.h"
 
 namespace {
 GridWindow *g_gridWindow = nullptr;
 
-constexpr int kSpacing = 8;
-constexpr int kMinTileWidth = 120;
+constexpr int kSpacing = 16;
+constexpr int kMinTileWidth = 100;
 constexpr int kMaxTileWidth = 480;
-constexpr int kDefaultTileWidth = 180;
+constexpr int kBaseTileWidth = 180; // = %100 zoom
 constexpr int kConnectTimeoutMs = 20000;
-
 
 QString resolveServerPath()
 {
@@ -47,6 +72,21 @@ QString resolveServerPath()
     }
     return path;
 }
+
+QString screenshotDir()
+{
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation) + "/pandaX";
+    QDir().mkpath(dir);
+    return dir;
+}
+
+QLabel *chip(QWidget *parent)
+{
+    auto *l = new QLabel(parent);
+    l->setObjectName("chip");
+    l->setTextFormat(Qt::RichText);
+    return l;
+}
 } // namespace
 
 GridWindow::GridWindow(QWidget *settingsWindow, QWidget *parent)
@@ -54,7 +94,8 @@ GridWindow::GridWindow(QWidget *settingsWindow, QWidget *parent)
 {
     g_gridWindow = this;
     setWindowTitle("pandaX");
-    resize(1280, 800);
+    resize(1440, 900);
+    InputSync::instance().setEnabled(true); // sync is always on
     buildUi();
 
     auto &dm = qsc::IDeviceManage::getInstance();
@@ -71,14 +112,24 @@ GridWindow::GridWindow(QWidget *settingsWindow, QWidget *parent)
     // Developer aid: PANDAX_DEMO_TILES=N adds N placeholder tiles so the grid
     // layout can be checked without phones attached.
     const int demoTiles = qEnvironmentVariableIntValue("PANDAX_DEMO_TILES");
+    // Mixed states so every look can be checked: mostly "connected" (no video),
+    // some connecting, some disconnected.
     for (int i = 0; i < demoTiles; ++i) {
         DeviceTile *tile = ensureTile(QString("demo-%1").arg(i + 1, 2, 10, QChar('0')));
-        tile->setConnected(false);
+        tile->setState(i % 7 == 3 ? DeviceTile::State::Disconnected
+                                  : i % 9 == 5 ? DeviceTile::State::Connecting : DeviceTile::State::Connected);
     }
+    updateStatus();
 
-    // Connect the phones that are already plugged in, then keep watching adb
-    // for newly plugged / dropped phones (plan 3.5).
-    QTimer::singleShot(500, this, &GridWindow::connectAllPhones);
+    // Connect the phones that are already plugged in - only when auto connect
+    // is on; otherwise nothing is touched until "Telefon bağla".
+    if (PandaSettings::instance().autoConnect()) {
+        QTimer::singleShot(500, this, &GridWindow::connectAllPhones);
+    } else {
+        QTimer::singleShot(500, this, [this]() {
+            statusBar()->showMessage(tr("Otomatik bağlanma kapalı: telefonları bağlamak için \"Telefon bağla\"ya basın."), 8000);
+        });
+    }
     m_pollTimer.setInterval(3000);
     connect(&m_pollTimer, &QTimer::timeout, this, &GridWindow::pollDevices);
     m_pollTimer.start();
@@ -103,240 +154,458 @@ void GridWindow::bringToFront()
     activateWindow();
 }
 
+// ---- ui ----------------------------------------------------------------------------
+
 void GridWindow::buildUi()
 {
-    auto *tb = addToolBar(tr("Araçlar"));
-    tb->setMovable(false);
-    tb->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    setStyleSheet(px::windowStyleSheet());
+    QFont f("Segoe UI");
+    f.setPixelSize(13);
+    setFont(f);
 
-    tb->addAction(tr("Telefonları bağla"), this, &GridWindow::connectAllPhones)
-        ->setToolTip(tr("USB / kablosuz bağlı tüm telefonları bulup ızgaraya ekler"));
-    tb->addSeparator();
-    tb->addAction(tr("Tümünü seç"), this, [this]() {
-        for (auto *t : qAsConst(m_tiles)) {
-            t->setSelected(true);
-        }
-    });
-    tb->addAction(tr("Hiçbirini seçme"), this, [this]() {
-        for (auto *t : qAsConst(m_tiles)) {
-            t->setSelected(false);
-        }
-    });
-    tb->addSeparator();
-
-    // Sync toggle: when on, input on any tile is mirrored to the selected phones.
-    m_syncAction = tb->addAction(QString());
-    m_syncAction->setCheckable(true);
-    m_syncAction->setToolTip(tr("Açıkken bir telefona yapılan tıklama, kaydırma ve tuşlar seçili tüm "
-                                "telefonlarda aynı (oransal) noktaya uygulanır."));
-    connect(m_syncAction, &QAction::toggled, &InputSync::instance(), &InputSync::setEnabled);
-    connect(&InputSync::instance(), &InputSync::enabledChanged, this, [this](bool on) {
-        m_syncAction->setChecked(on);
-        updateSyncButton();
-        updateStatus();
-    });
-    if (QWidget *w = tb->widgetForAction(m_syncAction)) {
-        w->setObjectName("syncButton");
-        w->setMinimumWidth(130);
-    }
-    updateSyncButton();
-    tb->addSeparator();
-
-    tb->addWidget(new QLabel(tr(" Karo boyutu "), tb));
-    m_sizeSlider = new QSlider(Qt::Horizontal, tb);
-    m_sizeSlider->setRange(kMinTileWidth, kMaxTileWidth);
-    m_sizeSlider->setValue(kDefaultTileWidth);
-    m_sizeSlider->setFixedWidth(160);
-    m_sizeSlider->setFocusPolicy(Qt::NoFocus);
-    connect(m_sizeSlider, &QSlider::valueChanged, this, [this]() { relayout(); });
-    tb->addWidget(m_sizeSlider);
-    tb->addSeparator();
-
-    m_appsAction = tb->addAction(tr("Uygulama yönetimi"));
-    m_appsAction->setCheckable(true);
-    m_appsAction->setToolTip(tr("Seçili telefonlara toplu APK kurma, kaldırma, açma, durdurma, veri temizleme ve dosya gönderme"));
-    m_autoAction = tb->addAction(tr("Otomasyon"));
-    m_autoAction->setCheckable(true);
-    m_autoAction->setToolTip(tr("Telefon grupları, makro kaydet/oynat ve zamanlanmış görevler"));
-    tb->addSeparator();
-
-    m_backAction = tb->addAction(tr("◀ Izgaraya dön"), this, &GridWindow::leaveFocus);
-    m_backAction->setVisible(false);
-
-    auto *spacer = new QWidget(tb);
-    spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-    tb->addWidget(spacer);
-    tb->addAction(tr("Kablosuza geçir"), this, &GridWindow::switchSelectedToWireless)
-        ->setToolTip(tr("Seçili USB telefonları Wi-Fi bağlantısına geçirir (telefon ve bilgisayar aynı ağda olmalı)"));
-    tb->addAction(tr("Ayarlar"), this, [this]() {
-        SettingsDialog dlg(m_settingsWindow, this);
-        connect(&dlg, &SettingsDialog::settingsSaved, this, [this]() {
-            m_appPanel->applySettings();
-            statusBar()->showMessage(tr("Ayarlar kaydedildi."), 3000);
-        });
-        dlg.exec();
-    });
-
-    // Second row: phone keys and text input for the selected phones.
-    addToolBarBreak();
-    auto *keys = addToolBar(tr("Tuşlar"));
-    keys->setMovable(false);
-    keys->setToolButtonStyle(Qt::ToolButtonTextOnly);
-    keys->addWidget(new QLabel(tr(" Seçili telefonlara: "), keys));
-    auto addKey = [this, keys](const QString &text, const QString &tip, const QString &action) {
-        QAction *a = keys->addAction(text, this, [this, action]() { reportSent(InputSync::instance().actionToTargets(action)); });
-        a->setToolTip(tip);
-    };
-    addKey(tr("◁ Geri"), tr("Geri tuşu"), "back");
-    addKey(tr("○ Ana ekran"), tr("Ana ekran tuşu"), "home");
-    addKey(tr("□ Son uygulamalar"), tr("Son uygulamalar tuşu"), "appSwitch");
-    addKey(tr("⏻ Güç"), tr("Güç tuşu (ekranı açar/kapatır)"), "power");
-    addKey(tr("Ses +"), tr("Sesi aç"), "volumeUp");
-    addKey(tr("Ses −"), tr("Sesi kıs"), "volumeDown");
-    keys->addSeparator();
-
-    m_textEdit = new QLineEdit(keys);
-    m_textEdit->setPlaceholderText(tr("Gönderilecek metin (Türkçe karakter ve emoji desteklenir)"));
-    m_textEdit->setMinimumWidth(260);
-    m_textEdit->setClearButtonEnabled(true);
-    keys->addWidget(m_textEdit);
-    auto sendText = [this]() {
-        const QString text = m_textEdit->text();
-        if (text.isEmpty()) {
-            return;
-        }
-        const int n = InputSync::instance().sendText(text);
-        reportSent(n);
-        if (n > 0) {
-            m_textEdit->clear();
-        }
-    };
-    connect(m_textEdit, &QLineEdit::returnPressed, this, sendText);
-    keys->addAction(tr("Gönder"), this, sendText)
-        ->setToolTip(tr("Metni telefondaki odaklı yazı alanına yazar (Enter ile de gönderilir)"));
-
-    m_scroll = new QScrollArea(this);
-    m_scroll->setWidgetResizable(false);
-    m_scroll->setFrameShape(QFrame::NoFrame);
-    m_scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    m_scroll->viewport()->setStyleSheet("background: #101010;");
-    m_container = new QWidget();
-    m_container->setObjectName("gridContainer");
-    m_container->setStyleSheet("#gridContainer { background: #101010; }");
-    m_scroll->setWidget(m_container);
-    // Lay out whenever the visible area changes size (window resize, toolbar
-    // wrap, first show); the main window's own resize event fires too early.
-    m_scroll->viewport()->installEventFilter(this);
-    setCentralWidget(m_scroll);
-
-    m_emptyHint = new QLabel(m_container);
-    m_emptyHint->setAlignment(Qt::AlignCenter);
-    m_emptyHint->setWordWrap(true);
-    m_emptyHint->setStyleSheet("color: #8a8a8a; font-size: 15px; border: none; background: transparent;");
-    m_emptyHint->setText(tr("Bağlı telefon yok.\n\nTelefonu USB ile bağlayın, USB hata ayıklamayı açın ve "
-                            "telefonda çıkan izni onaylayın. Sonra \"Telefonları bağla\" düğmesine basın."));
-
-    // Batch app management as a side panel (plan 3.3).
-    m_appPanel = new AppManagerPanel([this]() {
-        QList<AppManagerPanel::Phone> phones;
-        for (const QString &serial : qAsConst(m_order)) {
-            DeviceTile *t = m_tiles.value(serial);
-            if (t && t->isSelected()) {
-                phones.append({serial, t->displayName()});
-            }
-        }
-        return phones;
-    });
+    // Panels that live in the side drawer.
+    m_appPanel = new AppManagerPanel([this]() { return phonesFor(selectedSerials()); });
     connect(m_appPanel, &AppManagerPanel::message, this, [this](const QString &m) { statusBar()->showMessage(m, 5000); });
-    m_appDock = new QDockWidget(tr("Uygulama yönetimi"), this);
-    m_appDock->setObjectName("appDock");
-    m_appDock->setWidget(m_appPanel);
-    m_appDock->setFeatures(QDockWidget::DockWidgetClosable | QDockWidget::DockWidgetMovable);
-    m_appDock->setMinimumWidth(380);
-    addDockWidget(Qt::RightDockWidgetArea, m_appDock);
-    m_appDock->hide();
-    connect(m_appsAction, &QAction::toggled, m_appDock, &QDockWidget::setVisible);
-    connect(m_appDock, &QDockWidget::visibilityChanged, this, [this](bool visible) {
-        // visibilityChanged also fires when the window is minimized; only sync on real hide/show.
-        if (!isMinimized()) {
-            m_appsAction->setChecked(visible);
-        }
-    });
-    setAcceptDrops(true);
 
-    // Stage 7: groups, macros, scheduled tasks (plan 3.7).
     AutomationPanel::Host host;
-    host.selectedSerials = [this]() {
-        QStringList out;
-        for (const QString &serial : qAsConst(m_order)) {
-            DeviceTile *t = m_tiles.value(serial);
-            if (t && t->isSelected()) {
-                out << serial;
-            }
-        }
-        return out;
-    };
+    host.selectedSerials = [this]() { return selectedSerials(); };
     host.allSerials = [this]() { return m_order; };
-    host.selectSerials = [this](const QStringList &serials) {
-        for (auto *t : qAsConst(m_tiles)) {
-            t->setSelected(serials.contains(t->serial()));
-        }
-    };
+    host.selectSerials = [this](const QStringList &serials) { selectOnly(serials); };
     host.frameSizeOf = [this](const QString &serial) {
         DeviceTile *t = m_tiles.value(serial);
-        if (t && t->isConnected() && t->frameSize().isValid() && qsc::IDeviceManage::getInstance().getDevice(serial)) {
+        if (t && t->state() == DeviceTile::State::Connected && t->frameSize().isValid()
+            && qsc::IDeviceManage::getInstance().getDevice(serial)) {
             return t->frameSize();
         }
         return QSize();
     };
-    m_autoPanel = new AutomationPanel(host);
+    m_autoPanel = new AutomationPanel(host, this);
+    m_autoPanel->hide(); // only its pages are shown, in the drawer
     connect(m_autoPanel, &AutomationPanel::message, this, [this](const QString &m) { statusBar()->showMessage(m, 6000); });
-    m_autoDock = new QDockWidget(tr("Otomasyon"), this);
-    m_autoDock->setObjectName("autoDock");
-    m_autoDock->setWidget(m_autoPanel);
-    m_autoDock->setFeatures(QDockWidget::DockWidgetClosable | QDockWidget::DockWidgetMovable);
-    m_autoDock->setMinimumWidth(380);
-    addDockWidget(Qt::RightDockWidgetArea, m_autoDock);
-    tabifyDockWidget(m_appDock, m_autoDock);
-    m_autoDock->hide();
-    connect(m_autoAction, &QAction::toggled, this, [this](bool on) {
-        m_autoDock->setVisible(on);
-        if (on) {
-            m_autoDock->raise();
-        }
-    });
-    connect(m_autoDock, &QDockWidget::visibilityChanged, this, [this](bool visible) {
-        if (!isMinimized() && !visible && m_autoDock->isHidden()) {
-            m_autoAction->setChecked(false);
-        }
+    connect(m_autoPanel, &AutomationPanel::groupsChanged, this, &GridWindow::refreshGroupFilter);
+
+    m_settingsPanel = new SettingsPanel(m_settingsWindow);
+    connect(m_settingsPanel, &SettingsPanel::settingsSaved, this, [this]() {
+        m_appPanel->applySettings();
+        updateFooter();
+        statusBar()->showMessage(tr("Ayarlar kaydedildi."), 3000);
     });
 
-    m_statusLabel = new QLabel(this);
-    statusBar()->addWidget(m_statusLabel, 1);
-    // Recording indicator, visible from anywhere in the window.
-    m_recLabel = new QLabel(tr("● KAYIT"), this);
-    m_recLabel->setStyleSheet("color: #ff5050; font-weight: bold; padding: 0 8px; border: none;");
-    m_recLabel->hide();
-    statusBar()->addPermanentWidget(m_recLabel);
-    connect(&InputSync::instance(), &InputSync::recordingChanged, m_recLabel, &QLabel::setVisible);
+    auto *root = new QWidget(this);
+    root->setObjectName("root");
+    auto *rl = new QHBoxLayout(root);
+    rl->setContentsMargins(0, 0, 0, 0);
+    rl->setSpacing(0);
+    rl->addWidget(buildRail());
+
+    auto *column = new QWidget(root);
+    auto *cl = new QVBoxLayout(column);
+    cl->setContentsMargins(0, 0, 0, 0);
+    cl->setSpacing(0);
+    cl->addWidget(buildTopBar());
+
+    auto *content = new QWidget(column);
+    content->setObjectName("content");
+    auto *hl = new QHBoxLayout(content);
+    hl->setContentsMargins(0, 0, 0, 0);
+    hl->setSpacing(0);
+
+    auto *gridColumn = new QWidget(content);
+    auto *gl = new QVBoxLayout(gridColumn);
+    gl->setContentsMargins(0, 0, 0, 0);
+    gl->setSpacing(0);
+    gl->addWidget(buildSubBar());
+
+    m_gridArea = new QWidget(gridColumn);
+    auto *al = new QVBoxLayout(m_gridArea);
+    al->setContentsMargins(0, 0, 0, 0);
+    m_scroll = new QScrollArea(m_gridArea);
+    m_scroll->setWidgetResizable(false);
+    m_scroll->setFrameShape(QFrame::NoFrame);
+    m_scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_container = new QWidget();
+    m_container->setObjectName("gridContainer");
+    m_container->setStyleSheet("#gridContainer { background: #0F1114; }");
+    m_container->installEventFilter(this);
+    m_scroll->setWidget(m_container);
+    m_scroll->viewport()->installEventFilter(this);
+    al->addWidget(m_scroll);
+    gl->addWidget(m_gridArea, 1);
+    hl->addWidget(gridColumn, 1);
+    hl->addWidget(buildDrawer());
+    cl->addWidget(content, 1);
+    rl->addWidget(column, 1);
+    setCentralWidget(root);
+
+    m_emptyHint = new QLabel(m_container);
+    m_emptyHint->setAlignment(Qt::AlignCenter);
+    m_emptyHint->setWordWrap(true);
+    m_emptyHint->setStyleSheet("color: #8C939E; font-size: 15px;");
+
+    m_band = new QRubberBand(QRubberBand::Rectangle, m_container);
+    m_band->setStyleSheet("background: rgba(91,141,239,0.16); border: 1px solid #6E9BFF;");
+
+    m_bigView = new BigView(m_gridArea);
+    connect(m_bigView, &BigView::navigateRequested, this, &GridWindow::navigateBigView);
+    connect(m_bigView, &BigView::actionTriggered, this, [this](const QString &id) {
+        runAction(id, targetsFor(m_bigView->serial()));
+    });
+    connect(m_bigView, &BigView::textSubmitted, this, [this](const QString &text) {
+        sendText(text, targetsFor(m_bigView->serial()));
+    });
+
+    buildFooter();
+    setAcceptDrops(true);
+    m_scroll->setFocus(); // not the search box
+    showPanel(Panel::None);
+    refreshGroupFilter();
     updateStatus();
     relayout();
 }
 
-// ---- connecting -------------------------------------------------------------
+QWidget *GridWindow::buildRail()
+{
+    auto *rail = new QFrame(this);
+    rail->setObjectName("rail");
+    rail->setFixedWidth(76);
+    auto *l = new QVBoxLayout(rail);
+    l->setContentsMargins(6, 14, 6, 14);
+    l->setSpacing(6);
+    auto *logo = new QLabel("pX", rail);
+    logo->setObjectName("logo");
+    logo->setFixedSize(40, 40);
+    logo->setAlignment(Qt::AlignCenter);
+    l->addWidget(logo, 0, Qt::AlignHCenter);
+    l->addSpacing(12);
+
+    auto add = [this, rail, l](Panel p, ushort glyph, const QString &text) {
+        auto *b = new QToolButton(rail);
+        b->setObjectName("railBtn");
+        b->setText(text);
+        b->setIcon(px::icon(glyph, 20, QColor(px::kMuted)));
+        b->setIconSize(QSize(20, 20));
+        b->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+        b->setCheckable(true);
+        b->setFixedSize(64, 58);
+        b->setCursor(Qt::PointingHandCursor);
+        b->setFocusPolicy(Qt::NoFocus);
+        // Clicking the open panel's button again closes the panel.
+        connect(b, &QToolButton::clicked, this, [this, p]() { showPanel(p == Panel::None || m_panel == p ? Panel::None : p); });
+        m_railButtons.insert(p, b);
+        l->addWidget(b, 0, Qt::AlignHCenter);
+    };
+    add(Panel::None, px::fa::Grid, tr("Cihazlar"));
+    add(Panel::Groups, px::fa::Tags, tr("Gruplar"));
+    add(Panel::Apps, px::fa::Download, tr("Uygulama"));
+    add(Panel::Automation, px::fa::Bolt, tr("Otomasyon"));
+    l->addStretch(1);
+    add(Panel::Settings, px::fa::Cog, tr("Ayarlar"));
+    return rail;
+}
+
+QWidget *GridWindow::buildTopBar()
+{
+    auto *bar = new QFrame(this);
+    bar->setObjectName("topBar");
+    auto *l = new QHBoxLayout(bar);
+    l->setContentsMargins(20, 10, 20, 10);
+    l->setSpacing(12);
+
+    auto *title = new QLabel(tr("Cihazlar"), bar);
+    title->setObjectName("pageTitle");
+    l->addWidget(title);
+    m_chipTotal = chip(bar);
+    m_chipOn = chip(bar);
+    m_chipOff = chip(bar);
+    m_chipSel = chip(bar);
+    m_chipSel->setStyleSheet("background: #23334F; color: #BFD3FF; border-radius: 11px; padding: 3px 10px;");
+    l->addWidget(m_chipTotal);
+    l->addWidget(m_chipOn);
+    l->addWidget(m_chipOff);
+    l->addWidget(m_chipSel);
+    l->addSpacing(6);
+
+    // Connection filter
+    auto *seg = new QFrame(bar);
+    seg->setObjectName("segment");
+    auto *sl = new QHBoxLayout(seg);
+    sl->setContentsMargins(3, 3, 3, 3);
+    sl->setSpacing(2);
+    m_filterGroup = new QButtonGroup(this);
+    m_filterGroup->setExclusive(true);
+    const QList<QPair<QString, QString>> filters = {
+        {"all", tr("Tümü")}, {"usb", tr("USB")}, {"wifi", tr("Wi-Fi")}, {"problem", tr("Sorunlu")}};
+    for (const auto &f : filters) {
+        auto *b = new QToolButton(seg);
+        b->setText(f.second);
+        b->setCheckable(true);
+        b->setChecked(f.first == "all");
+        b->setFocusPolicy(Qt::NoFocus);
+        b->setCursor(Qt::PointingHandCursor);
+        const QString key = f.first;
+        connect(b, &QToolButton::clicked, this, [this, key]() {
+            m_filter = key;
+            relayout();
+        });
+        m_filterGroup->addButton(b);
+        sl->addWidget(b);
+    }
+    l->addWidget(seg);
+
+    m_search = new QLineEdit(bar);
+    m_search->setPlaceholderText(tr("Telefon ara (ad, numara)"));
+    m_search->setClearButtonEnabled(true);
+    m_search->addAction(px::icon(px::fa::Search, 13, QColor(px::kMuted)), QLineEdit::LeadingPosition);
+    m_search->setMinimumWidth(150);
+    m_search->setMaximumWidth(260);
+    connect(m_search, &QLineEdit::textChanged, this, [this]() { relayout(); });
+    l->addWidget(m_search, 1);
+    l->addStretch(1);
+
+    // Zoom: Ctrl + wheel does the same.
+    auto *zoom = new QFrame(bar);
+    zoom->setObjectName("zoomBox");
+    zoom->setToolTip(tr("Karo boyutu - Ctrl + fare tekerleği ya da touchpad'de iki parmakla da değişir"));
+    auto *zl = new QHBoxLayout(zoom);
+    zl->setContentsMargins(4, 2, 4, 2);
+    zl->setSpacing(2);
+    auto *minus = new QToolButton(zoom);
+    minus->setText(QStringLiteral("−"));
+    minus->setToolTip(tr("Karoları küçült"));
+    connect(minus, &QToolButton::clicked, this, [this]() { setZoom(qRound(m_tileWidth / 1.12)); });
+    m_zoomLabel = new QLabel(zoom);
+    m_zoomLabel->setMinimumWidth(44);
+    m_zoomLabel->setAlignment(Qt::AlignCenter);
+    m_zoomLabel->setStyleSheet("color: #C6CBD2; font-size: 12px;");
+    auto *plus = new QToolButton(zoom);
+    plus->setText("+");
+    plus->setToolTip(tr("Karoları büyüt"));
+    connect(plus, &QToolButton::clicked, this, [this]() { setZoom(qRound(m_tileWidth * 1.12)); });
+    zl->addWidget(minus);
+    zl->addWidget(m_zoomLabel);
+    zl->addWidget(plus);
+    l->addWidget(zoom);
+
+    auto *connectBtn = new QPushButton(tr("Telefon bağla"), bar);
+    connectBtn->setObjectName("accentBtn");
+    connectBtn->setIcon(px::icon(px::fa::Plus, 13, Qt::white));
+    connectBtn->setCursor(Qt::PointingHandCursor);
+    connectBtn->setToolTip(tr("USB / kablosuz bağlı tüm telefonları bulup ızgaraya ekler"));
+    connect(connectBtn, &QPushButton::clicked, this, &GridWindow::connectAllPhones);
+    l->addWidget(connectBtn);
+    return bar;
+}
+
+QWidget *GridWindow::buildSubBar()
+{
+    auto *bar = new QWidget(this);
+    bar->setStyleSheet("background: #0F1114;");
+    auto *l = new QHBoxLayout(bar);
+    l->setContentsMargins(20, 12, 20, 4);
+    l->setSpacing(10);
+    m_selectAllBtn = new QPushButton(tr("Tümünü seç"), bar);
+    m_selectAllBtn->setCursor(Qt::PointingHandCursor);
+    connect(m_selectAllBtn, &QPushButton::clicked, this, [this]() {
+        QStringList visible;
+        bool allSelected = true;
+        for (const QString &s : qAsConst(m_order)) {
+            DeviceTile *t = m_tiles.value(s);
+            if (t && !t->isHidden()) {
+                visible << s;
+                allSelected = allSelected && t->isSelected();
+            }
+        }
+        selectOnly(allSelected ? QStringList() : visible);
+    });
+    l->addWidget(m_selectAllBtn);
+    auto *gl = new QLabel(tr("Grup:"), bar);
+    gl->setStyleSheet("color: #A1A8B3;");
+    l->addWidget(gl);
+    m_groupFilter = new QComboBox(bar);
+    m_groupFilter->setMinimumWidth(170);
+    m_groupFilter->setToolTip(tr("Izgarada sadece bu gruptaki telefonları göster"));
+    connect(m_groupFilter, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this]() { relayout(); });
+    l->addWidget(m_groupFilter);
+    l->addStretch(1);
+    return bar;
+}
+
+QWidget *GridWindow::buildDrawer()
+{
+    m_drawer = new QFrame(this);
+    m_drawer->setObjectName("drawer");
+    m_drawer->setFixedWidth(380);
+    auto *l = new QVBoxLayout(m_drawer);
+    l->setContentsMargins(0, 0, 0, 0);
+    l->setSpacing(0);
+    auto *head = new QWidget(m_drawer);
+    head->setStyleSheet("border-bottom: 1px solid #23282F;");
+    auto *hl = new QHBoxLayout(head);
+    hl->setContentsMargins(18, 12, 12, 12);
+    m_drawerTitle = new QLabel(head);
+    m_drawerTitle->setObjectName("drawerTitle");
+    m_drawerTitle->setStyleSheet("border: none; font-size: 15px; font-weight: 600;");
+    auto *close = new QToolButton(head);
+    close->setAutoRaise(true);
+    close->setStyleSheet("border: none;");
+    close->setIcon(px::icon(px::fa::Times, 15, QColor(px::kMuted)));
+    close->setToolTip(tr("Paneli kapat"));
+    connect(close, &QToolButton::clicked, this, [this]() { showPanel(Panel::None); });
+    hl->addWidget(m_drawerTitle, 1);
+    hl->addWidget(close);
+    l->addWidget(head);
+
+    m_drawerStack = new QStackedWidget(m_drawer);
+    m_drawerStack->addWidget(m_autoPanel->groupsPage());     // 0
+    m_drawerStack->addWidget(m_appPanel);                    // 1
+    m_drawerStack->addWidget(m_autoPanel->automationPage()); // 2
+    m_drawerStack->addWidget(m_settingsPanel);               // 3
+    l->addWidget(m_drawerStack, 1);
+    return m_drawer;
+}
+
+void GridWindow::buildFooter()
+{
+    m_adbLabel = new QLabel(this);
+    m_autoLabel = new QLabel(this);
+    statusBar()->addWidget(m_adbLabel);
+    statusBar()->addWidget(m_autoLabel);
+    statusBar()->setSizeGripEnabled(false);
+
+    m_recLabel = new QLabel(tr("● KAYIT"), this);
+    m_recLabel->setStyleSheet("color: #FF5A5A; font-weight: bold;");
+    m_recLabel->hide();
+    statusBar()->addPermanentWidget(m_recLabel);
+    connect(&InputSync::instance(), &InputSync::recordingChanged, m_recLabel, &QLabel::setVisible);
+    m_resLabel = new QLabel(this);
+    statusBar()->addPermanentWidget(m_resLabel);
+
+    m_resClock.start();
+    m_resTimer.setInterval(2000);
+    connect(&m_resTimer, &QTimer::timeout, this, &GridWindow::updateFooter);
+    m_resTimer.start();
+    updateFooter();
+}
+
+void GridWindow::updateFooter()
+{
+    m_adbLabel->setText(m_adbOk ? tr("adb hazır") : tr("adb çalışmıyor"));
+    m_autoLabel->setText(PandaSettings::instance().autoConnect() ? tr("Otomatik bağlanma açık")
+                                                                  : tr("Otomatik bağlanma kapalı"));
+#ifdef Q_OS_WIN
+    // This process's memory and CPU share (all cores = 100%).
+    PROCESS_MEMORY_COUNTERS pmc;
+    QString mem = QStringLiteral("—");
+    if (K32GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc))) {
+        mem = QString::number(pmc.WorkingSetSize / (1024 * 1024)) + " MB";
+    }
+    FILETIME c, e, k, u;
+    QString cpu = QStringLiteral("—");
+    if (GetProcessTimes(GetCurrentProcess(), &c, &e, &k, &u)) {
+        const qint64 now100ns = ((qint64(k.dwHighDateTime) << 32) | k.dwLowDateTime) + ((qint64(u.dwHighDateTime) << 32) | u.dwLowDateTime);
+        const qint64 wallMs = m_resClock.restart();
+        if (m_lastCpu100ns > 0 && wallMs > 0) {
+            const double pct = (now100ns - m_lastCpu100ns) / 10000.0 / wallMs / QThread::idealThreadCount() * 100.0;
+            cpu = QString("%%1").arg(qRound(pct));
+        }
+        m_lastCpu100ns = now100ns;
+    }
+    m_resLabel->setText(tr("Bellek %1 · CPU %2").arg(mem, cpu));
+#else
+    m_resLabel->clear();
+#endif
+}
+
+void GridWindow::showPanel(Panel panel)
+{
+    m_panel = panel;
+    // "Cihazlar" is highlighted when no panel is open; icons follow the checked colour.
+    const QMap<Panel, ushort> glyphs = {{Panel::None, px::fa::Grid},
+                                        {Panel::Groups, px::fa::Tags},
+                                        {Panel::Apps, px::fa::Download},
+                                        {Panel::Automation, px::fa::Bolt},
+                                        {Panel::Settings, px::fa::Cog}};
+    for (auto it = m_railButtons.cbegin(); it != m_railButtons.cend(); ++it) {
+        it.value()->setChecked(it.key() == panel);
+        it.value()->setIcon(px::icon(glyphs.value(it.key()), 20, QColor(it.key() == panel ? "#BFD3FF" : px::kMuted)));
+    }
+
+    m_drawer->setVisible(panel != Panel::None);
+    switch (panel) {
+    case Panel::Groups:
+        m_drawerTitle->setText(tr("Gruplar"));
+        m_autoPanel->refreshGroups();
+        m_drawerStack->setCurrentIndex(0);
+        break;
+    case Panel::Apps:
+        m_drawerTitle->setText(tr("Uygulama yönetimi"));
+        m_drawerStack->setCurrentIndex(1);
+        break;
+    case Panel::Automation:
+        m_drawerTitle->setText(tr("Otomasyon"));
+        m_autoPanel->refreshMacros();
+        m_drawerStack->setCurrentIndex(2);
+        break;
+    case Panel::Settings:
+        m_drawerTitle->setText(tr("Ayarlar"));
+        m_settingsPanel->load();
+        m_drawerStack->setCurrentIndex(3);
+        break;
+    case Panel::None:
+        break;
+    }
+}
+
+void GridWindow::refreshGroupFilter()
+{
+    const QString current = m_groupFilter->currentData().toString();
+    const QSignalBlocker block(m_groupFilter);
+    m_groupFilter->clear();
+    m_groupFilter->addItem(tr("Tüm telefonlar"), QString());
+    const auto groups = PandaSettings::instance().groups();
+    for (auto it = groups.cbegin(); it != groups.cend(); ++it) {
+        m_groupFilter->addItem(tr("%1 (%2)").arg(it.key()).arg(it.value().size()), it.key());
+    }
+    m_groupFilter->setCurrentIndex(qMax(0, m_groupFilter->findData(current)));
+    relayout();
+}
+
+void GridWindow::updateStatus()
+{
+    int on = 0;
+    int sel = 0;
+    for (auto *t : qAsConst(m_tiles)) {
+        on += t->state() == DeviceTile::State::Connected ? 1 : 0;
+        sel += t->isSelected() ? 1 : 0;
+    }
+    const int total = m_tiles.size();
+    m_chipTotal->setText(tr("%1 telefon").arg(total));
+    m_chipOn->setText(QString("<span style='color:%1'>●</span> %2").arg(px::kOk, tr("%1 bağlı").arg(on)));
+    m_chipOff->setText(QString("<span style='color:%1'>●</span> %2").arg(px::kWarn, tr("%1 kopuk").arg(total - on)));
+    m_chipSel->setText(tr("%1 seçili").arg(sel));
+    m_chipSel->setVisible(sel > 0);
+    m_selectAllBtn->setText(sel > 0 && sel == total ? tr("Seçimi kaldır") : tr("Tümünü seç"));
+
+    if (m_bigView && m_bigView->isOpen()) {
+        DeviceTile *t = m_tiles.value(m_bigView->serial());
+        m_bigView->setSelectedOthers(t && t->isSelected() ? sel - 1 : 0);
+    }
+}
+
+// ---- connecting -----------------------------------------------------------------------
 
 void GridWindow::connectAllPhones()
 {
     if (m_adb.isRuning()) {
         return;
     }
-    // A manual scan also brings back phones the user removed and retries
+    // A manual scan also brings back phones the user disconnected and retries
     // phones that are in back-off after failed attempts.
     m_manualScan = true;
     m_userRemoved.clear();
     m_retryAt.clear();
     m_failCount.clear();
-    m_statusLabel->setText(tr("Telefonlar aranıyor…"));
+    statusBar()->showMessage(tr("Telefonlar aranıyor…"), 3000);
     m_adb.execute("", QStringList() << "devices");
 }
 
@@ -344,6 +613,16 @@ void GridWindow::pollDevices()
 {
     const PandaSettings &s = PandaSettings::instance();
     if ((!s.autoConnect() && !s.autoReconnect()) || m_adb.isRuning()) {
+        return;
+    }
+    m_manualScan = false;
+    m_adb.execute("", QStringList() << "devices");
+}
+
+void GridWindow::pollDevicesNow()
+{
+    if (m_adb.isRuning()) {
+        QTimer::singleShot(500, this, &GridWindow::pollDevicesNow);
         return;
     }
     m_manualScan = false;
@@ -383,15 +662,17 @@ void GridWindow::onAdbResult(qsc::AdbProcess::ADB_EXEC_RESULT result)
     const bool manual = m_manualScan;
     if (result == qsc::AdbProcess::AER_ERROR_START || result == qsc::AdbProcess::AER_ERROR_MISSING_BINARY
         || result == qsc::AdbProcess::AER_ERROR_EXEC) {
+        m_adbOk = false;
         if (manual) {
             statusBar()->showMessage(tr("adb çalıştırılamadı: %1").arg(m_adb.getErrorOut().trimmed()), 8000);
         }
-        updateStatus();
+        updateFooter();
         return;
     }
     if (result != qsc::AdbProcess::AER_SUCCESS_EXEC) {
         return;
     }
+    m_adbOk = true;
 
     const QStringList serials = m_adb.getDevicesSerialFromStdOut();
     const int unauthorized = m_adb.getStdOut().count("unauthorized");
@@ -401,7 +682,7 @@ void GridWindow::onAdbResult(qsc::AdbProcess::ADB_EXEC_RESULT result)
             continue;
         }
         m_connectQueue.append(serial);
-        ensureTile(serial)->setConnected(true);
+        ensureTile(serial)->setState(DeviceTile::State::Connecting);
         ++added;
     }
     updateStatus();
@@ -425,6 +706,21 @@ void GridWindow::noteFailure(const QString &serial)
     m_retryAt.insert(serial, QDateTime::currentDateTime().addSecs(delay));
 }
 
+void GridWindow::reconnect(const QString &serial)
+{
+    m_userRemoved.remove(serial);
+    m_retryAt.remove(serial);
+    m_failCount.remove(serial);
+    if (DeviceTile *t = m_tiles.value(serial)) {
+        t->setState(DeviceTile::State::Connecting);
+    }
+    if (!m_connectQueue.contains(serial) && serial != m_pendingSerial
+        && !qsc::IDeviceManage::getInstance().getDevice(serial)) {
+        m_connectQueue.append(serial);
+    }
+    connectNextInQueue();
+}
+
 qsc::DeviceParams GridWindow::gridParams(const QString &serial)
 {
     Config &cfg = Config::getInstance();
@@ -437,6 +733,7 @@ qsc::DeviceParams GridWindow::gridParams(const QString &serial)
     params.codecOptions = cfg.getCodecOptions();
     params.codecName = cfg.getCodecName();
     params.renderExpiredFrames = cfg.getRenderExpiredFrames();
+    params.recordPath = screenshotDir(); // used by "Ekran görüntüsü al"; recording stays off
     const PandaSettings &ps = PandaSettings::instance();
     params.maxSize = static_cast<quint16>(ps.gridMaxSize());
     params.bitRate = static_cast<quint32>(ps.gridBitRateMbps()) * 1000000u;
@@ -463,7 +760,7 @@ void GridWindow::connectNextInQueue()
         } else {
             noteFailure(serial);
             if (auto *tile = m_tiles.value(serial)) {
-                tile->setConnected(false);
+                tile->setState(DeviceTile::State::Disconnected);
             }
         }
     }
@@ -485,7 +782,7 @@ void GridWindow::onDeviceConnected(bool success, const QString &serial, const QS
     Q_UNUSED(size);
     if (success) {
         DeviceTile *tile = ensureTile(serial);
-        tile->setConnected(true);
+        tile->setState(DeviceTile::State::Connecting); // becomes Connected with the first frame
         QString name = Config::getInstance().getNickName(serial);
         if (name.isEmpty()) {
             name = deviceName.isEmpty() ? serial : deviceName;
@@ -503,7 +800,7 @@ void GridWindow::onDeviceConnected(bool success, const QString &serial, const QS
     } else {
         noteFailure(serial);
         if (auto *tile = m_tiles.value(serial)) {
-            tile->setConnected(false);
+            tile->setState(DeviceTile::State::Disconnected);
         }
     }
     finishPending(serial);
@@ -512,11 +809,14 @@ void GridWindow::onDeviceConnected(bool success, const QString &serial, const QS
 
 void GridWindow::onDeviceDisconnected(const QString &serial)
 {
+    if (m_bigView->isOpen() && m_bigView->serial() == serial) {
+        m_bigView->closeView();
+    }
     if (auto *tile = m_tiles.value(serial)) {
         if (auto device = qsc::IDeviceManage::getInstance().getDevice(serial)) {
             device->deRegisterDeviceObserver(tile);
         }
-        tile->setConnected(false);
+        tile->setState(DeviceTile::State::Disconnected);
     }
     // Give the phone a moment (e.g. USB re-enumeration) before reconnecting.
     m_retryAt.insert(serial, QDateTime::currentDateTime().addSecs(2));
@@ -525,28 +825,7 @@ void GridWindow::onDeviceDisconnected(const QString &serial)
     }
     finishPending(serial);
     updateStatus();
-}
-
-// ---- Wi-Fi switch -----------------------------------------------------------
-
-void GridWindow::switchSelectedToWireless()
-{
-    QStringList usb;
-    for (const QString &serial : qAsConst(m_order)) {
-        DeviceTile *t = m_tiles.value(serial);
-        // Wireless serials look like "192.168.1.20:5555".
-        if (t && t->isSelected() && !serial.contains(':') && !serial.startsWith("demo-")) {
-            usb << serial;
-        }
-    }
-    if (usb.isEmpty()) {
-        statusBar()->showMessage(tr("Kablosuza geçirmek için USB ile bağlı en az bir telefon seçin."), 5000);
-        return;
-    }
-    statusBar()->showMessage(tr("%1 telefon kablosuza geçiriliyor…").arg(usb.size()), 5000);
-    for (const QString &serial : usb) {
-        switchToWireless(serial);
-    }
+    relayout(); // the "Sorunlu" filter may now include it
 }
 
 void GridWindow::switchToWireless(const QString &serial)
@@ -604,17 +883,7 @@ void GridWindow::switchToWireless(const QString &serial)
     step->execute(serial, {"shell", "ip", "-f", "inet", "addr", "show", "wlan0"});
 }
 
-void GridWindow::pollDevicesNow()
-{
-    if (m_adb.isRuning()) {
-        QTimer::singleShot(500, this, &GridWindow::pollDevicesNow);
-        return;
-    }
-    m_manualScan = false;
-    m_adb.execute("", QStringList() << "devices");
-}
-
-// ---- tiles & layout ---------------------------------------------------------
+// ---- tiles, layout, selection -------------------------------------------------------------
 
 DeviceTile *GridWindow::ensureTile(const QString &serial)
 {
@@ -623,30 +892,16 @@ DeviceTile *GridWindow::ensureTile(const QString &serial)
     }
     auto *tile = new DeviceTile(serial, m_container);
     connect(tile, &DeviceTile::frameSizeChanged, this, [this]() { relayout(); });
-    connect(tile, &DeviceTile::focusRequested, this, [this](const QString &s) {
-        if (m_focusSerial == s) {
-            leaveFocus();
-        } else {
-            enterFocus(s);
-        }
-    });
-    connect(tile, &DeviceTile::closeRequested, this, [this](const QString &s) { removeTile(s); });
+    connect(tile, &DeviceTile::bigViewRequested, this, &GridWindow::openBigView);
+    connect(tile, &DeviceTile::contextMenuRequested, this, &GridWindow::showContextMenu);
+    connect(tile, &DeviceTile::reconnectRequested, this, &GridWindow::reconnect);
     connect(tile, &DeviceTile::selectionChanged, this, [this]() { updateStatus(); });
+    connect(tile, &DeviceTile::ctrlPressed, this, [this](const QString &s, const QPoint &g) { beginBand(g, s); });
+    connect(tile, &DeviceTile::ctrlDragged, this, &GridWindow::updateBand);
+    connect(tile, &DeviceTile::ctrlReleased, this, &GridWindow::endBand);
+    connect(tile, &DeviceTile::zoomRequested, this, &GridWindow::zoomBy);
     connect(tile, &DeviceTile::filesDropped, this, [this](const QString &s, const QStringList &files) {
-        // Dropped on a selected tile -> all selected phones; otherwise just this one.
-        QList<AppManagerPanel::Phone> phones;
-        DeviceTile *src = m_tiles.value(s);
-        if (src && src->isSelected()) {
-            for (const QString &serial : qAsConst(m_order)) {
-                DeviceTile *t = m_tiles.value(serial);
-                if (t && t->isSelected()) {
-                    phones.append({serial, t->displayName()});
-                }
-            }
-        } else if (src) {
-            phones.append({s, src->displayName()});
-        }
-        runFiles(phones, files);
+        runFiles(phonesFor(targetsFor(s)), files);
     });
     m_tiles.insert(serial, tile);
     m_order.append(serial);
@@ -661,11 +916,11 @@ void GridWindow::removeTile(const QString &serial)
     if (!tile) {
         return;
     }
-    if (m_focusSerial == serial) {
-        leaveFocus();
+    if (m_bigView->isOpen() && m_bigView->serial() == serial) {
+        m_bigView->closeView();
     }
     m_connectQueue.removeAll(serial);
-    // Removed by the user: auto connect leaves it alone until "Telefonları bağla".
+    // Disconnected by the user: auto connect leaves it alone until "Telefon bağla".
     m_userRemoved.insert(serial);
     if (auto device = qsc::IDeviceManage::getInstance().getDevice(serial)) {
         device->deRegisterDeviceObserver(tile);
@@ -678,6 +933,29 @@ void GridWindow::removeTile(const QString &serial)
     updateStatus();
 }
 
+bool GridWindow::tilePassesFilter(DeviceTile *tile) const
+{
+    if (m_filter == "usb" && tile->connectionType() != "USB") {
+        return false;
+    }
+    if (m_filter == "wifi" && tile->connectionType() != "Wi-Fi") {
+        return false;
+    }
+    if (m_filter == "problem" && tile->state() == DeviceTile::State::Connected) {
+        return false;
+    }
+    const QString q = m_search ? m_search->text().trimmed() : QString();
+    if (!q.isEmpty() && !tile->displayName().contains(q, Qt::CaseInsensitive)
+        && !tile->serial().contains(q, Qt::CaseInsensitive) && !tile->numberText().contains(q)) {
+        return false;
+    }
+    const QString group = m_groupFilter ? m_groupFilter->currentData().toString() : QString();
+    if (!group.isEmpty() && !PandaSettings::instance().groups().value(group).contains(tile->serial())) {
+        return false;
+    }
+    return true;
+}
+
 void GridWindow::relayout()
 {
     if (!m_scroll || !m_container) {
@@ -686,37 +964,27 @@ void GridWindow::relayout()
     // Reserve the scroll bar's width up front so tiles never jump when it appears.
     const int viewW = m_scroll->width() - m_scroll->verticalScrollBar()->sizeHint().width();
     const int viewH = m_scroll->viewport()->height();
-
-    if (!m_focusSerial.isEmpty()) {
-        DeviceTile *tile = m_tiles.value(m_focusSerial);
-        if (tile) {
-            tile->fitInto(QSize(viewW - 2 * kSpacing, viewH - 2 * kSpacing));
-            tile->move(qMax(kSpacing, (viewW - tile->width()) / 2), kSpacing);
-        }
-        m_container->resize(viewW, viewH);
-        return;
+    if (m_zoomLabel) {
+        m_zoomLabel->setText(QString("%%1").arg(qRound(100.0 * m_tileWidth / kBaseTileWidth)));
     }
 
-    m_emptyHint->setVisible(m_order.isEmpty());
-    if (m_order.isEmpty()) {
-        m_container->resize(viewW, viewH);
-        m_emptyHint->setGeometry(40, 0, qMax(100, viewW - 80), viewH);
-        return;
-    }
-
-    // Flow layout: as many tiles per row as the window width allows.
-    const int tileVideoW = m_sizeSlider->value();
-    int x = kSpacing;
-    int y = kSpacing;
+    int x = kSpacing + 4;
+    int y = 8;
     int rowH = 0;
-    for (const QString &serial : qAsConst(m_order)) {
-        DeviceTile *tile = m_tiles.value(serial);
+    int shown = 0;
+    for (int i = 0; i < m_order.size(); ++i) {
+        DeviceTile *tile = m_tiles.value(m_order[i]);
         if (!tile) {
             continue;
         }
-        tile->setVideoWidth(tileVideoW);
-        if (x > kSpacing && x + tile->width() + kSpacing > viewW) {
-            x = kSpacing;
+        tile->setNumber(i + 1);
+        if (!tilePassesFilter(tile)) {
+            tile->hide();
+            continue;
+        }
+        tile->setVideoWidth(m_tileWidth);
+        if (x > kSpacing + 4 && x + tile->width() + kSpacing > viewW) {
+            x = kSpacing + 4;
             y += rowH + kSpacing;
             rowH = 0;
         }
@@ -724,88 +992,339 @@ void GridWindow::relayout()
         tile->show();
         x += tile->width() + kSpacing;
         rowH = qMax(rowH, tile->height());
+        ++shown;
     }
-    m_container->resize(viewW, y + rowH + kSpacing);
-}
 
-void GridWindow::enterFocus(const QString &serial)
-{
-    if (!m_tiles.contains(serial)) {
+    m_emptyHint->setVisible(shown == 0);
+    if (shown == 0) {
+        m_emptyHint->setText(m_order.isEmpty()
+                                 ? tr("Bağlı telefon yok.\n\nTelefonu USB ile bağlayın, USB hata ayıklamayı açın ve "
+                                      "telefonda çıkan izni onaylayın. Sonra \"Telefon bağla\"ya basın.")
+                                 : tr("Filtreye uyan telefon yok."));
+        m_container->resize(viewW, viewH);
+        m_emptyHint->setGeometry(40, 0, qMax(100, viewW - 80), viewH);
         return;
     }
-    m_focusSerial = serial;
-    for (auto it = m_tiles.cbegin(); it != m_tiles.cend(); ++it) {
-        it.value()->setVisible(it.key() == serial);
-    }
-    m_emptyHint->hide();
-    m_backAction->setVisible(true);
-    m_scroll->verticalScrollBar()->setValue(0);
-    relayout();
-    m_tiles.value(serial)->setFocus();
+    m_container->resize(viewW, qMax(viewH, y + rowH + kSpacing));
 }
 
-void GridWindow::leaveFocus()
+QStringList GridWindow::selectedSerials() const
 {
-    if (m_focusSerial.isEmpty()) {
-        return;
+    QStringList out;
+    for (const QString &serial : m_order) {
+        DeviceTile *t = m_tiles.value(serial);
+        if (t && t->isSelected()) {
+            out << serial;
+        }
     }
-    m_focusSerial.clear();
-    m_backAction->setVisible(false);
+    return out;
+}
+
+void GridWindow::selectOnly(const QStringList &serials)
+{
     for (auto *t : qAsConst(m_tiles)) {
-        t->show();
+        t->setSelected(serials.contains(t->serial()));
     }
+    updateStatus();
+}
+
+void GridWindow::clearSelection()
+{
+    selectOnly(QStringList());
+}
+
+void GridWindow::setZoom(int tileWidth)
+{
+    m_tileWidth = qBound(kMinTileWidth, tileWidth, kMaxTileWidth);
     relayout();
 }
 
-void GridWindow::updateSyncButton()
+void GridWindow::zoomBy(int angleDelta)
 {
-    const bool on = InputSync::instance().isEnabled();
-    m_syncAction->setText(on ? tr("Senkron: AÇIK") : tr("Senkron: KAPALI"));
-    QWidget *w = findChild<QWidget *>("syncButton");
-    if (w) {
-        w->setStyleSheet(on ? "QToolButton#syncButton { background: #0b6e2a; color: white; font-weight: bold; }"
-                            : "QToolButton#syncButton { color: #c8c8c8; }");
+    // 120 = one wheel notch; touchpad pinch sends smaller steps.
+    setZoom(qRound(m_tileWidth * std::pow(1.08, angleDelta / 120.0)));
+}
+
+void GridWindow::beginBand(const QPoint &globalPos, const QString &pressedSerial)
+{
+    m_banding = true;
+    m_bandOrigin = m_container->mapFromGlobal(globalPos);
+    m_bandPressed = pressedSerial;
+    m_bandBase.clear();
+    for (const QString &s : selectedSerials()) {
+        m_bandBase.insert(s);
+    }
+    m_band->hide();
+}
+
+void GridWindow::updateBand(const QPoint &globalPos)
+{
+    if (!m_banding) {
+        return;
+    }
+    const QPoint p = m_container->mapFromGlobal(globalPos);
+    if ((p - m_bandOrigin).manhattanLength() < 5 && m_band->isHidden()) {
+        return; // still a click
+    }
+    const QRect r = QRect(m_bandOrigin, p).normalized();
+    m_band->setGeometry(r);
+    m_band->show();
+    m_band->raise();
+    // Live preview: what was selected plus every tile the box touches.
+    for (auto *t : qAsConst(m_tiles)) {
+        if (t->isHidden()) {
+            continue;
+        }
+        t->setSelected(m_bandBase.contains(t->serial()) || t->geometry().intersects(r));
     }
 }
 
-void GridWindow::reportSent(int count)
+void GridWindow::endBand(const QPoint &globalPos)
 {
-    if (count == 0) {
-        statusBar()->showMessage(tr("Gönderilecek telefon yok: önce telefon seçin ya da bir telefona tıklayın."), 4000);
+    if (!m_banding) {
+        return;
+    }
+    updateBand(globalPos);
+    if (m_band->isHidden() && !m_bandPressed.isEmpty()) {
+        // Ctrl + click: toggle that phone.
+        if (DeviceTile *t = m_tiles.value(m_bandPressed)) {
+            t->setSelected(!t->isSelected());
+        }
+    }
+    m_band->hide();
+    m_banding = false;
+    m_bandPressed.clear();
+    updateStatus();
+}
+
+// ---- actions -------------------------------------------------------------------------------
+
+QList<QPair<QString, QString>> GridWindow::phonesFor(const QStringList &serials) const
+{
+    QList<QPair<QString, QString>> phones;
+    for (const QString &s : serials) {
+        DeviceTile *t = m_tiles.value(s);
+        phones.append({s, t ? t->displayName() : s});
+    }
+    return phones;
+}
+
+QStringList GridWindow::targetsFor(const QString &serial) const
+{
+    // A selected phone acts for the whole selection; an unselected one for itself.
+    DeviceTile *t = m_tiles.value(serial);
+    if (t && t->isSelected()) {
+        return selectedSerials();
+    }
+    return serial.isEmpty() ? QStringList() : QStringList{serial};
+}
+
+void GridWindow::showContextMenu(const QString &serial, const QPoint &globalPos)
+{
+    DeviceTile *tile = m_tiles.value(serial);
+    if (!tile) {
+        return;
+    }
+    // Like Explorer: right-clicking an unselected phone selects just that phone.
+    if (!tile->isSelected()) {
+        selectOnly({serial});
+    }
+    const QStringList targets = selectedSerials();
+    auto *menu = new ActionMenu(ActionMenu::Mode::Popup, this);
+    if (targets.size() > 1) {
+        menu->setTargets(tr("%1 telefon seçili").arg(targets.size()), tr("İşlemler seçili telefonların hepsine uygulanır"), false);
     } else {
-        statusBar()->showMessage(tr("%1 telefona gönderildi.").arg(count), 2000);
+        menu->setTargets(tile->numberText() + " · " + tile->displayName(), tr("Sadece bu telefon"), true);
+    }
+    connect(menu, &ActionMenu::actionTriggered, this, [this, targets](const QString &id) { runAction(id, targets); });
+    connect(menu, &ActionMenu::textSubmitted, this, [this, targets](const QString &text) { sendText(text, targets); });
+    menu->popupAt(globalPos);
+}
+
+void GridWindow::sendText(const QString &text, const QStringList &targets)
+{
+    const int n = InputSync::instance().sendTextTo(targets, text);
+    statusBar()->showMessage(n > 0 ? tr("Metin %1 telefona gönderildi.").arg(n) : tr("Bağlı telefon yok."), 3000);
+}
+
+void GridWindow::runAction(const QString &id, const QStringList &targets)
+{
+    static const QStringList keys = {"back", "home", "appSwitch", "power", "volumeDown", "volumeUp"};
+    if (targets.isEmpty()) {
+        return;
+    }
+    if (keys.contains(id)) {
+        if (InputSync::instance().runActionOn(targets, id) == 0) {
+            statusBar()->showMessage(tr("Bağlı telefon yok."), 3000);
+        }
+        return;
+    }
+    auto forEachDevice = [&targets](const std::function<void(qsc::IDevice *)> &fn) {
+        int n = 0;
+        for (const QString &s : targets) {
+            if (auto dev = qsc::IDeviceManage::getInstance().getDevice(s)) {
+                fn(dev.data());
+                ++n;
+            }
+        }
+        return n;
+    };
+
+    if (id == "apk") {
+        const QStringList files = QFileDialog::getOpenFileNames(this, tr("Kurulacak APK dosyaları"), QString(),
+                                                                tr("Android paketleri (*.apk)"));
+        runFiles(phonesFor(targets), files);
+    } else if (id == "file") {
+        const QStringList files = QFileDialog::getOpenFileNames(this, tr("Gönderilecek dosyalar"));
+        runFiles(phonesFor(targets), files);
+    } else if (id == "macro") {
+        showPanel(Panel::Automation);
+        statusBar()->showMessage(tr("Makroyu seçin, hedef \"Seçili telefonlar\" iken ▶ Oynat'a basın."), 6000);
+    } else if (id == "big") {
+        openBigView(targets.first());
+    } else if (id == "screenshot") {
+        const int n = forEachDevice([](qsc::IDevice *d) { d->screenshot(); });
+        statusBar()->showMessage(tr("%1 ekran görüntüsü kaydediliyor: %2").arg(n).arg(QDir::toNativeSeparators(screenshotDir())), 6000);
+    } else if (id == "screenOff" || id == "screenOn") {
+        const bool on = id == "screenOn";
+        forEachDevice([on](qsc::IDevice *d) { d->setDisplayPower(on); });
+    } else if (id == "rename") {
+        DeviceTile *t = m_tiles.value(targets.first());
+        bool ok = false;
+        const QString name = QInputDialog::getText(this, tr("Yeniden adlandır"), tr("Yeni ad:"), QLineEdit::Normal,
+                                                   t ? t->displayName() : QString(), &ok).trimmed();
+        if (ok && !name.isEmpty() && t) {
+            Config::getInstance().setNickName(t->serial(), name);
+            t->setDisplayName(name);
+        }
+    } else if (id == "group") {
+        QMenu menu(this);
+        const auto groups = PandaSettings::instance().groups();
+        for (auto it = groups.cbegin(); it != groups.cend(); ++it) {
+            menu.addAction(tr("%1 (%2)").arg(it.key()).arg(it.value().size()))->setData(it.key());
+        }
+        if (!groups.isEmpty()) {
+            menu.addSeparator();
+        }
+        menu.addAction(tr("Yeni grup…"))->setData(QString());
+        QAction *chosen = menu.exec(QCursor::pos());
+        if (!chosen) {
+            return;
+        }
+        QString name = chosen->data().toString();
+        if (name.isEmpty()) {
+            bool ok = false;
+            name = QInputDialog::getText(this, tr("Yeni grup"), tr("Grup adı:"), QLineEdit::Normal, QString(), &ok).trimmed();
+            if (!ok || name.isEmpty()) {
+                return;
+            }
+        }
+        QStringList serials = groups.value(name);
+        for (const QString &s : targets) {
+            if (!serials.contains(s)) {
+                serials << s;
+            }
+        }
+        PandaSettings::instance().setGroup(name, serials);
+        m_autoPanel->refreshGroups();
+        statusBar()->showMessage(tr("%1 telefon \"%2\" grubuna eklendi.").arg(targets.size()).arg(name), 4000);
+    } else if (id == "wifi") {
+        int n = 0;
+        for (const QString &s : targets) {
+            if (!s.contains(':') && !s.startsWith("demo-")) {
+                switchToWireless(s);
+                ++n;
+            }
+        }
+        statusBar()->showMessage(n > 0 ? tr("%1 telefon kablosuza geçiriliyor…").arg(n)
+                                       : tr("Seçilenlerde USB ile bağlı telefon yok."), 5000);
+    } else if (id == "reboot") {
+        if (QMessageBox::question(this, tr("Yeniden başlat"), tr("%1 telefon yeniden başlatılsın mı?").arg(targets.size()))
+            != QMessageBox::Yes) {
+            return;
+        }
+        for (const QString &s : targets) {
+            auto *p = new qsc::AdbProcess(this);
+            connect(p, &qsc::AdbProcess::adbProcessResult, p, [p](qsc::AdbProcess::ADB_EXEC_RESULT r) {
+                if (r != qsc::AdbProcess::AER_SUCCESS_START) {
+                    p->deleteLater();
+                }
+            });
+            p->execute(s, {"reboot"});
+        }
+    } else if (id == "disconnect") {
+        if (targets.size() > 1
+            && QMessageBox::question(this, tr("Bağlantıyı kes"), tr("%1 telefonun bağlantısı kesilsin mi?").arg(targets.size()))
+                   != QMessageBox::Yes) {
+            return;
+        }
+        for (const QString &s : targets) {
+            removeTile(s);
+        }
+        statusBar()->showMessage(tr("Bağlantı kesildi. Geri getirmek için \"Telefon bağla\"."), 5000);
     }
 }
 
-void GridWindow::updateStatus()
+void GridWindow::openBigView(const QString &serial)
 {
-    int connected = 0;
-    int selected = 0;
+    DeviceTile *tile = m_tiles.value(serial);
+    if (!tile || tile->state() != DeviceTile::State::Connected) {
+        statusBar()->showMessage(tr("Büyük ekran için telefonun bağlı olması gerekiyor."), 4000);
+        return;
+    }
+    const int sel = selectedSerials().size();
+    m_bigView->open(tile, tile->isSelected() ? sel - 1 : 0);
+    if (DeviceTile *big = m_bigView->tile()) {
+        connect(big, &DeviceTile::contextMenuRequested, this, &GridWindow::showContextMenu);
+    }
+}
+
+void GridWindow::navigateBigView(int dx, int dy)
+{
+    DeviceTile *cur = m_tiles.value(m_bigView->serial());
+    if (!cur) {
+        return;
+    }
+    const QPoint c = cur->geometry().center();
+    DeviceTile *best = nullptr;
+    int bestScore = INT_MAX;
     for (auto *t : qAsConst(m_tiles)) {
-        connected += t->isConnected() && qsc::IDeviceManage::getInstance().getDevice(t->serial()) ? 1 : 0;
-        selected += t->isSelected() ? 1 : 0;
+        if (t == cur || t->isHidden() || t->state() != DeviceTile::State::Connected) {
+            continue;
+        }
+        const QPoint d = t->geometry().center() - c;
+        const int along = dx != 0 ? d.x() * dx : d.y() * dy;   // must be positive: in that direction
+        const int across = dx != 0 ? qAbs(d.y()) : qAbs(d.x()); // prefer the same row / column
+        if (along <= 0) {
+            continue;
+        }
+        const int score = along + 3 * across;
+        if (score < bestScore) {
+            bestScore = score;
+            best = t;
+        }
     }
-    QString text = tr("%1 telefon · %2 bağlı · %3 seçili").arg(m_tiles.size()).arg(connected).arg(selected);
-    if (InputSync::instance().isEnabled()) {
-        text += tr(" · senkron açık");
+    if (best) {
+        openBigView(best->serial());
+        m_scroll->ensureWidgetVisible(best);
     }
-    const int waiting = m_connectQueue.size() + (m_pendingSerial.isEmpty() ? 0 : 1);
-    if (waiting > 0) {
-        text += tr(" · %1 bağlanıyor").arg(waiting);
-    }
-    m_statusLabel->setText(text);
 }
 
 void GridWindow::runFiles(const QList<QPair<QString, QString>> &phones, const QStringList &files)
 {
-    if (phones.isEmpty()) {
-        statusBar()->showMessage(tr("Önce ızgarada en az bir telefon seçin."), 5000);
+    if (files.isEmpty()) {
         return;
     }
-    m_appDock->show();
+    if (phones.isEmpty()) {
+        statusBar()->showMessage(tr("Önce en az bir telefon seçin."), 5000);
+        return;
+    }
+    showPanel(Panel::Apps);
     m_appPanel->installOrPush(phones, files);
     statusBar()->showMessage(tr("%1 dosya, %2 telefon için sıraya alındı.").arg(files.size()).arg(phones.size()), 4000);
 }
+
+// ---- events --------------------------------------------------------------------------------
 
 void GridWindow::dragEnterEvent(QDragEnterEvent *event)
 {
@@ -827,20 +1346,50 @@ void GridWindow::dropEvent(QDropEvent *event)
         return;
     }
     event->acceptProposedAction();
-    QList<AppManagerPanel::Phone> phones;
-    for (const QString &serial : qAsConst(m_order)) {
-        DeviceTile *t = m_tiles.value(serial);
-        if (t && t->isSelected()) {
-            phones.append({serial, t->displayName()});
-        }
-    }
-    runFiles(phones, files);
+    runFiles(phonesFor(selectedSerials()), files);
 }
 
 bool GridWindow::eventFilter(QObject *watched, QEvent *event)
 {
-    if (m_scroll && watched == m_scroll->viewport() && event->type() == QEvent::Resize) {
-        relayout();
+    if (m_scroll && watched == m_scroll->viewport()) {
+        if (event->type() == QEvent::Resize) {
+            relayout();
+        } else if (event->type() == QEvent::Wheel) {
+            auto *we = static_cast<QWheelEvent *>(event);
+            if (we->modifiers() & Qt::ControlModifier) {
+                zoomBy(we->angleDelta().y());
+                return true;
+            }
+        }
+    } else if (watched == m_container) {
+        // Empty space between tiles: click clears the selection, Ctrl + drag draws a box.
+        auto *me = static_cast<QMouseEvent *>(event);
+        switch (event->type()) {
+        case QEvent::MouseButtonPress:
+            if (me->button() == Qt::LeftButton) {
+                if (me->modifiers() & Qt::ControlModifier) {
+                    beginBand(me->globalPos(), QString());
+                } else {
+                    clearSelection();
+                }
+                return true;
+            }
+            break;
+        case QEvent::MouseMove:
+            if (m_banding) {
+                updateBand(me->globalPos());
+                return true;
+            }
+            break;
+        case QEvent::MouseButtonRelease:
+            if (m_banding) {
+                endBand(me->globalPos());
+                return true;
+            }
+            break;
+        default:
+            break;
+        }
     }
     return QMainWindow::eventFilter(watched, event);
 }
