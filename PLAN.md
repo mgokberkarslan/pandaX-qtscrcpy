@@ -63,6 +63,7 @@ Sonra: gruplar (kaydedilebilir telefon kümeleri), makro kaydet/oynat, zamanlanm
 - Kablosuz bağlantı: tek düğme ("Seçili USB telefonları kablosuza geçir": IP al + `tcpip 5555` + `connect`).
 - Ayarlar sade bir diyalogda. Gelişmiş ayarlar (kayıt, keymap) bir "Gelişmiş" sekmesinde gizli.
 - Arayüz dili: Türkçe çeviri dosyası ekle (`res/i18n`, Qt `.ts`).
+- **Telefon ekranını kapalı tut** (ayar, sadece uygulamada; taslağa eklenmez): açıkken yansıtma sürerken telefonun kendi ekranı kapalı kalır (ısınma ve pil için). QtScrcpyCore'da hazır: `DeviceParams.closeScreen` / `setDisplayPower(false)`. Ayarlar penceresine bir onay kutusu; yeni bağlanan telefonlara uygulanır, bağlı olanlara anında `setDisplayPower` gönderilir. Telefona dokunulunca ekran açılmaz, görüntü yine gelir.
 
 ### 3.6 Çekirdek (QtScrcpyCore + render) gecikme/hız iyileştirmeleri
 Kaynak incelemesi: QtScrcpyCore (son commit 2026-10, scrcpy 4.x protokolü) + `QtScrcpy/render/qyuvopenglwidget.cpp`.
@@ -82,6 +83,7 @@ Bu maddeler "tahmin" değil, kodda görülen durumlar. Her biri **önce ölçül
 | 7 | Her telefon ayrı `QOpenGLWidget` (her biri ayrı FBO + birleştirme maliyeti) | Izgara için **tek `QOpenGLWidget`**, tüm karoları tek bağlamda tek geçişte çizsin (karo başına 3 doku) | 25 telefonda GPU/RAM ve çizim süresi düşer | Orta (1–3 ölçümden sonra) |
 | 8 | `RenderExpiredFrames=0` varsayılan (eski kareyi atlar, iyi). `MaxFps=0` (sınırsız) | Izgara varsayılanı: `max_fps=20`, `max_size=640`, `video_bit_rate=2M`. Büyük görünüm: `max_fps=60`, tam çözünürlük. Karo büyütülünce **sadece o telefonun** akışı yeniden başlatılır | 25 telefonda en büyük kaynak kazancı | **Yüksek** |
 | 9 | `videoform.cpp` `setFrameSize` + `updateTextures` her karede çağrılıyor | Boyut değişmediyse `setFrameSize`'ı atla (zaten kontrol var, doğrula). Ekran dönünce doku yeniden oluşturma tek sefer olsun | Küçük | Düşük |
+| 10 | Görünmeyen ya da uzun süre dokunulmayan telefonlar da tam hızda kodlamaya devam ediyor; telefon sürekli ısınıyor (kullanıcı ısınma sorunu bildirdi) | **Akışı yavaşlatma:** ekranda görünmeyen (kaydırılmış / büyük ekran açıkken arkada kalan) ve N dakikadır dokunulmayan telefonların akışı düşük fps'e (ör. 5 fps) iner; dokunulunca ya da görünür olunca normale döner. scrcpy fps'i canlı değiştiremediği için akış yeniden başlatılır (kısa siyah ekran) — geçişte gecikmeyi ölç. Ayar: açık/kapalı + bekleme süresi | Telefon ısınması, pil, PC CPU ve USB yükü düşer | **Yüksek** (25 telefonda) |
 
 **Ölçüm (her değişiklikten önce ve sonra):**
 - **Uçtan uca gecikme:** Telefonda kronometre/ms saat uygulaması açık. Telefonu ve PC ekranını yüksek fps'li kamerayla birlikte çek, farkı oku. Ya da `send_frame_meta` PTS'i ile alım/çizim zamanlarını logla.
@@ -99,7 +101,7 @@ Bu maddeler "tahmin" değil, kodda görülen durumlar. Her biri **önce ölçül
 2. **Izgara:** `GridWindow` + `DeviceTile`. Bağlanan telefonlar tek pencerede görünsün, tıklama tek telefonda çalışsın.
 3. **Senkron:** Seçim + senkron düğmesi + `GroupController` güncellemesi + metin/pano gönderme.
 4. **Toplu uygulama yönetimi:** Panel + toplu ADB işleri + sonuç tablosu.
-5. **Performans ve gecikme (3.6):** Önce ölçüm altyapısı + temel ölçüm. Sonra sırayla: #8 akış ayarları → #3 TCP_NODELAY + #6 decoder bayrakları → #1 GL yüklemesini paintGL'e taşıma → #2 kontrol thread'i → #4 hareket birleştirme → #5 D3D11VA → #7 tek GL bağlamı. Her adımda ölç ve `docs/perf.md`'ye yaz.
+5. **Performans ve gecikme (3.6):** Önce ölçüm altyapısı + temel ölçüm. Sonra sırayla: #8 akış ayarları → #10 görünmeyen/boşta telefonlarda akışı yavaşlatma → #3 TCP_NODELAY + #6 decoder bayrakları → #1 GL yüklemesini paintGL'e taşıma → #2 kontrol thread'i → #4 hareket birleştirme → #5 D3D11VA → #7 tek GL bağlamı. Her adımda ölç ve `docs/perf.md`'ye yaz.
 6. **Kolaylık:** Otomatik bağlanma, kablosuza geçiş, Türkçe arayüz, paketleme (`windeployqt` + adb + scrcpy-server tek klasör/zip).
 7. **Gruplar, makrolar, zamanlanmış görevler** (MVP sonrası, ayrıntı 3.7).
 
