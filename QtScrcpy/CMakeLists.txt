@@ -364,6 +364,26 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/sndcpy/sndcpy.bat" "${QSC_BIN_OUTPUT_PATH}"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/sndcpy/sndcpy.apk" "${QSC_BIN_OUTPUT_PATH}"
     )
+
+    # pandaX: after every Release link, refresh a runnable folder (pandaX.exe +
+    # Qt/VC++ DLLs + adb + scrcpy-server) next to the repo, ready to copy to a
+    # PC with phones. Turn off with -DPANDAX_DEPLOY=OFF.
+    option(PANDAX_DEPLOY "Refresh a runnable pandaX folder after each Release build" ON)
+    set(PANDAX_DEPLOY_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../pandaX" CACHE PATH "Runnable pandaX folder")
+    if (PANDAX_DEPLOY)
+        find_program(PANDAX_PWSH NAMES pwsh powershell)
+        get_filename_component(PANDAX_QT_ROOT "${Qt${QT_DESIRED_VERSION}_DIR}/../../.." ABSOLUTE)
+        add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
+            COMMAND "${PANDAX_PWSH}" -NoProfile -ExecutionPolicy Bypass
+                    -File "${CMAKE_CURRENT_SOURCE_DIR}/../ci/pandax/package.ps1"
+                    -NoBuild -NoZip -Config "$<CONFIG>"
+                    -QtDir "${PANDAX_QT_ROOT}"
+                    -SourceDir "$<TARGET_FILE_DIR:${PROJECT_NAME}>"
+                    -OutDir "${PANDAX_DEPLOY_DIR}"
+            COMMENT "pandaX: refreshing ${PANDAX_DEPLOY_DIR}"
+            VERBATIM
+        )
+    endif()
 endif()
 
 # MacOS

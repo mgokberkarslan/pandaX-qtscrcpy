@@ -3,20 +3,38 @@
 #
 #   pwsh ci/pandax/package.ps1                 # build + package
 #   pwsh ci/pandax/package.ps1 -NoBuild        # package the existing build
+#   ... -OutDir <folder> -NoZip                # just refresh a runnable folder
 #
-# Output: dist/pandaX/ and dist/pandaX-win64-<date>.zip
+# Output: dist/pandaX/ and dist/pandaX-win64-<date>.zip (or -OutDir).
+# The Release build runs this after every link (see QtScrcpy/CMakeLists.txt)
+# to keep ../pandaX (next to the repo) up to date for testing on phone PCs.
 param(
     [string]$QtDir = "C:\Qt\5.15.2\msvc2019_64",
-    [switch]$NoBuild
+    [switch]$NoBuild,
+    [string]$OutDir = "",
+    [string]$SourceDir = "",
+    [switch]$NoZip,
+    [string]$Config = ""
 )
 $ErrorActionPreference = "Stop"
+if ($Config -and $Config -ne "Release") {
+    # Only Release builds are deployed (Debug needs the debug Qt DLLs).
+    exit 0
+}
 $root = (Resolve-Path "$PSScriptRoot\..\..").Path
 $build = Join-Path $root "build\win-x64"
-$out = Join-Path $root "output\x64\Release"
+$out = if ($SourceDir) { $SourceDir } else { Join-Path $root "output\x64\Release" }
 $dist = Join-Path $root "dist"
-$pkg = Join-Path $dist "pandaX"
+$pkg = if ($OutDir) { [IO.Path]::GetFullPath($OutDir) } else { Join-Path $dist "pandaX" }
 
 function Step($text) { Write-Host "==> $text" -ForegroundColor Cyan }
+
+# A running copy locks its files: skip (do not fail the build) and say why.
+$running = Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($pkg, [StringComparison]::OrdinalIgnoreCase) }
+if ($running) {
+    Write-Warning "pandaX $pkg klasöründen çalışıyor; kapatıp yeniden derleyin. Klasör bu sefer güncellenmedi."
+    exit 0
+}
 
 if (-not $NoBuild) {
     Step "Build (Release)"
@@ -28,7 +46,7 @@ if (-not $NoBuild) {
     if ($LASTEXITCODE) { throw "build failed" }
 }
 
-Step "Copy program files"
+Step "Copy program files -> $pkg"
 if (Test-Path $pkg) { Remove-Item $pkg -Recurse -Force }
 New-Item -ItemType Directory -Force $pkg | Out-Null
 # The build copies FFmpeg, adb and scrcpy-server next to the exe.
@@ -76,6 +94,16 @@ Ayarlar ve gruplar: %APPDATA%\QtScrcpy\QtScrcpy\config\ (pandax.ini, makrolar)
 
 Lisans: Apache-2.0 (LICENSE.txt). QtScrcpy: https://github.com/barry-ran/QtScrcpy
 "@ | Set-Content "$pkg\OKUBENI.txt" -Encoding utf8
+
+# Which build this is (handy when the folder is copied to a test PC).
+$commit = (git -C $root log -1 --format="%h %s" 2>$null)
+$dirty = if (git -C $root status --porcelain 2>$null) { " (commit edilmemiş değişiklikler var)" } else { "" }
+"Derleme: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')`r`nCommit:  $commit$dirty" | Set-Content "$pkg\SURUM.txt" -Encoding utf8
+
+if ($NoZip) {
+    Write-Host "Done: $pkg" -ForegroundColor Green
+    exit 0
+}
 
 Step "Zip"
 $zip = Join-Path $dist ("pandaX-win64-{0}.zip" -f (Get-Date -Format "yyyyMMdd"))
