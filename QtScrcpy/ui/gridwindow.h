@@ -169,6 +169,14 @@ private:
     QTimer m_adbWatchdog;
     QString m_lastAdbOut; // diagnostics: log a scan only when its answer changes
 
+    // Diagnostics: window responsiveness and frame rate
+    QTimer m_lagTimer;
+    QElapsedTimer m_lagClock;
+    QElapsedTimer m_lagWindow;
+    qint64 m_lagMax = 0;
+    quint64 m_lagFrames = 0;
+    int m_lagLogs = 0;
+
     // Auto connect / reconnect (plan 3.5)
     QTimer m_pollTimer;
     bool m_manualScan = false;

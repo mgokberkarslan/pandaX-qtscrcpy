@@ -12,7 +12,12 @@
 #include <QVBoxLayout>
 #include <QWheelEvent>
 
+#include <QOpenGLContext>
+#include <QOpenGLFunctions>
+#include <QTimer>
+
 #include "devicetile.h"
+#include "pxlog.h"
 #include "pxstyle.h"
 #include "qyuvopenglwidget.h"
 #include "../groupcontroller/inputsync.h"
@@ -322,17 +327,47 @@ void DeviceTile::onFrame(int width, int height, uint8_t *dataY, uint8_t *dataU, 
         updateStyle();
     }
     setFrameSizeInternal(QSize(width, height));
+    ++s_framesReceived;
     if (!m_gotFrame) {
         m_gotFrame = true;
         m_video->show();
         m_snapshot->hide();
         updateOverlay();
+        logRendererOnce();
     }
     // Do not upload textures for tiles that are not on screen.
     if (!isVisible()) {
         return;
     }
     m_video->updateTextures(dataY, dataU, dataV, linesizeY, linesizeU, linesizeV);
+}
+
+quint64 DeviceTile::s_framesReceived = 0;
+
+void DeviceTile::logRendererOnce()
+{
+    // Diagnostics: which OpenGL implementation draws the tiles (a software
+    // renderer makes many live tiles freeze the window).
+    static bool done = false;
+    if (done) {
+        return;
+    }
+    QTimer::singleShot(500, this, [this]() {
+        if (done || !m_video->context()) {
+            return;
+        }
+        done = true;
+        m_video->makeCurrent();
+        QOpenGLFunctions *f = m_video->context()->functions();
+        auto str = [f](GLenum e) {
+            const GLubyte *s = f->glGetString(e);
+            return s ? QString::fromLatin1(reinterpret_cast<const char *>(s)) : QString("?");
+        };
+        PxLog::write(QString("opengl: vendor=[%1] renderer=[%2] version=[%3] gles=%4")
+                         .arg(str(GL_VENDOR), str(GL_RENDERER), str(GL_VERSION))
+                         .arg(m_video->context()->isOpenGLES() ? "yes" : "no"));
+        m_video->doneCurrent();
+    });
 }
 
 void DeviceTile::onVideoSessionChanged(const QSize &size, bool clientResized)

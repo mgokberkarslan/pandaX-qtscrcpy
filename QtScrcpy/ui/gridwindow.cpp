@@ -145,6 +145,34 @@ GridWindow::GridWindow(QWidget *settingsWindow, QWidget *parent)
     m_pollTimer.setInterval(3000);
     connect(&m_pollTimer, &QTimer::timeout, this, &GridWindow::pollDevices);
     m_pollTimer.start();
+
+    // Diagnostics: a 100 ms timer that fires late means the window is blocked.
+    // Every 5 s log the longest pause and the incoming frame rate (always during
+    // the first minute, later only when the window was stuck > 250 ms).
+    m_lagClock.start();
+    m_lagWindow.start();
+    m_lagTimer.setInterval(100);
+    connect(&m_lagTimer, &QTimer::timeout, this, [this]() {
+        m_lagMax = qMax(m_lagMax, m_lagClock.restart() - 100);
+        if (m_lagWindow.elapsed() < 5000) {
+            return;
+        }
+        const quint64 frames = DeviceTile::framesReceived();
+        const double fps = (frames - m_lagFrames) * 1000.0 / m_lagWindow.elapsed();
+        int live = 0;
+        for (auto *t : qAsConst(m_tiles)) {
+            live += t->state() == DeviceTile::State::Connected ? 1 : 0;
+        }
+        if (m_lagLogs < 12 || m_lagMax > 250) {
+            PxLog::write(QString("ui: longest pause %1 ms, frames %2/s, live tiles %3")
+                             .arg(m_lagMax).arg(fps, 0, 'f', 0).arg(live));
+            ++m_lagLogs;
+        }
+        m_lagFrames = frames;
+        m_lagMax = 0;
+        m_lagWindow.restart();
+    });
+    m_lagTimer.start();
 }
 
 GridWindow::~GridWindow()

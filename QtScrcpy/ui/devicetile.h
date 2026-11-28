@@ -59,6 +59,9 @@ public:
     // Resize the tile so it fits inside `area` (big view).
     void fitInto(const QSize &area);
 
+    // Diagnostics: frames received by all tiles since start.
+    static quint64 framesReceived() { return s_framesReceived; }
+
 signals:
     void selectionChanged(const QString &serial, bool selected);
     void frameSizeChanged(const QString &serial);
@@ -102,6 +105,8 @@ private:
     bool handleSelectionMouse(QMouseEvent *event);
     void handleMouse(QMouseEvent *event);
     void handleWheel(QWheelEvent *event);
+    void logRendererOnce();
+    static quint64 s_framesReceived;
 
     QString m_serial;
     QSize m_frameSize;
