@@ -3,11 +3,10 @@
 #
 #   pwsh ci/pandax/package.ps1                 # build + package
 #   pwsh ci/pandax/package.ps1 -NoBuild        # package the existing build
-#   ... -OutDir <folder> -NoZip                # just refresh a runnable folder
+#   ... -NoBuild -OutDir ..\program -NoZip     # runnable folder for a test PC
 #
 # Output: dist/pandaX/ and dist/pandaX-win64-<date>.zip (or -OutDir).
-# The Release build runs this after every link (see QtScrcpy/CMakeLists.txt)
-# to keep ../pandaX (next to the repo) up to date for testing on phone PCs.
+# Run on request only; the build does not call it.
 param(
     [string]$QtDir = "C:\Qt\5.15.2\msvc2019_64",
     [switch]$NoBuild,
