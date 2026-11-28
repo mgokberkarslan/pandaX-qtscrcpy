@@ -197,7 +197,10 @@ bool InputSync::runAction(qsc::IDevice *d, const QString &name)
         return false;
     }
     if (name == "back") {
-        d->postGoBack();
+        // Like Panda: Back also wakes the phone when its screen is off
+        // (scrcpy's BACK_OR_SCREEN_ON: a key press and release).
+        d->postBackOrScreenOn(true);
+        d->postBackOrScreenOn(false);
     } else if (name == "home") {
         d->postGoHome();
     } else if (name == "appSwitch") {

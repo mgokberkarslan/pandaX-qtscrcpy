@@ -349,9 +349,14 @@ bool DeviceTile::handleSelectionMouse(QMouseEvent *event)
     const bool ctrl = event->modifiers() & (Qt::ControlModifier | Qt::MetaModifier);
     if (event->button() == Qt::RightButton) {
         if (t == QEvent::MouseButtonPress) {
-            emit contextMenuRequested(m_serial, event->globalPos());
+            if (isBigView()) {
+                // Big view (as in Panda): right click = Back, or wake the screen if it is off.
+                InputSync::instance().tileAction(this, "back");
+            } else {
+                emit contextMenuRequested(m_serial, event->globalPos());
+            }
         }
-        return true; // right button never reaches the phone
+        return true; // the right button itself never reaches the phone
     }
     if (event->button() == Qt::LeftButton && ctrl && (t == QEvent::MouseButtonPress || t == QEvent::MouseButtonDblClick)) {
         m_ctrlDrag = true;

@@ -125,6 +125,7 @@ SettingsPanel::SettingsPanel(QWidget *advancedWindow, QWidget *parent) : QWidget
         {tr("Boş yere tık"), tr("Seçimi temizle")},
         {tr("Ctrl + tekerlek"), tr("Karo boyutu (touchpad: iki parmak)")},
         {tr("Sağ tık"), tr("İşlem menüsü (seçililerin hepsine)")},
+        {tr("Sağ tık (büyük ekran)"), tr("Geri; ekran kapalıysa açar")},
         {tr("Çift tık (ad)"), tr("Büyük ekranda aç")},
         {tr("Ctrl + ← → ↑ ↓"), tr("Büyük ekranda komşu telefona geç")},
         {tr("Orta tık"), tr("Ana ekran")},

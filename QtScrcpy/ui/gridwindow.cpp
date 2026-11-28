@@ -1352,9 +1352,8 @@ void GridWindow::openBigView(const QString &serial)
     const int sel = selectedSerials().size();
     m_bigView->open(tile, tile->isSelected() ? sel - 1 : 0);
     m_escShortcut->setEnabled(true);
-    if (DeviceTile *big = m_bigView->tile()) {
-        connect(big, &DeviceTile::contextMenuRequested, this, &GridWindow::showContextMenu);
-    }
+    // Right click in the big view is Back / wake (handled by the tile itself);
+    // the action list is docked next to it.
 }
 
 void GridWindow::navigateBigView(int dx, int dy)
