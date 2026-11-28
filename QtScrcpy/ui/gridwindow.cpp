@@ -54,6 +54,7 @@
 #include "devicetile.h"
 #include "gridwindow.h"
 #include "pandasettings.h"
+#include "pxlog.h"
 #include "pxstyle.h"
 #include "settingspanel.h"
 #include "../groupcontroller/inputsync.h"
@@ -98,6 +99,9 @@ GridWindow::GridWindow(QWidget *settingsWindow, QWidget *parent)
 {
     g_gridWindow = this;
     setWindowTitle("pandaX");
+    PxLog::write(QString("---- pandaX start, folder %1, other adb running: %2")
+                     .arg(QCoreApplication::applicationDirPath(),
+                          AdbLocator::usingForeignAdb() ? AdbLocator::chosenPath() : QString("none")));
     InputSync::instance().setEnabled(true); // sync is always on
     buildUi();
     restoreUiState();
@@ -113,6 +117,7 @@ GridWindow::GridWindow(QWidget *settingsWindow, QWidget *parent)
     m_pendingTimeout.setSingleShot(true);
     connect(&m_pendingTimeout, &QTimer::timeout, this, [this]() {
         qWarning() << "connection timed out:" << m_pendingSerial;
+        PxLog::write("connect timed out: " + m_pendingSerial);
         finishPending(m_pendingSerial);
     });
 
@@ -522,7 +527,8 @@ void GridWindow::updateFooter()
         m_adbLabel->setText(tr("adb kontrol ediliyor…"));
         break;
     case AdbState::Ok:
-        m_adbLabel->setText(AdbLocator::usingForeignAdb() ? tr("adb hazır (başka programın adb'si)") : tr("adb hazır"));
+        m_adbLabel->setText(AdbLocator::usingForeignAdb() ? tr("adb hazır (başka bir programın adb sunucusu da çalışıyor)")
+                                                          : tr("adb hazır"));
         break;
     case AdbState::Failed:
         m_adbLabel->setText(tr("adb çalışmıyor"));
@@ -531,9 +537,10 @@ void GridWindow::updateFooter()
         m_adbLabel->setText(tr("adb yanıt vermiyor"));
         break;
     }
-    m_adbLabel->setToolTip(tr("Kullanılan adb: %1").arg(AdbLocator::chosenPath().isEmpty()
-                                                             ? tr("program klasöründeki adb.exe")
-                                                             : AdbLocator::chosenPath()));
+    m_adbLabel->setToolTip(tr("Kullanılan adb: program klasöründeki adb.exe%1\nTanı kaydı: %2")
+                               .arg(AdbLocator::usingForeignAdb() ? tr("\nÇalışan diğer adb: %1").arg(AdbLocator::chosenPath())
+                                                                  : QString(),
+                                    QDir::toNativeSeparators(PxLog::filePath())));
     m_autoLabel->setText(PandaSettings::instance().autoConnect() ? tr("Otomatik bağlanma açık")
                                                                   : tr("Otomatik bağlanma kapalı"));
 #ifdef Q_OS_WIN
@@ -688,6 +695,7 @@ void GridWindow::onAdbTimeout()
         return;
     }
     m_adbState = AdbState::NotResponding;
+    PxLog::write(QString("adb devices: no answer in %1 s, killed").arg(kAdbTimeoutMs / 1000));
     m_adb.kill();
     statusBar()->showMessage(tr("adb yanıt vermiyor. Başka bir program (ör. Panda) adb'yi kullanıyor olabilir; "
                                 "pandaX'i kapatıp yeniden açmayı deneyin."), 10000);
@@ -729,6 +737,19 @@ void GridWindow::onAdbResult(qsc::AdbProcess::ADB_EXEC_RESULT result)
         return;
     }
     m_adbWatchdog.stop();
+    {
+        // Diagnostics: what adb said (serials only - no phone content).
+        const QString out = m_adb.getStdOut().simplified();
+        const QString err = m_adb.getErrorOut().simplified();
+        if (result != qsc::AdbProcess::AER_SUCCESS_EXEC || out != m_lastAdbOut || !err.isEmpty()) {
+            PxLog::write(QString("adb devices (%1) result=%2 found=%3 stdout=[%4] stderr=[%5]")
+                             .arg(manual ? "manual" : "auto")
+                             .arg(int(result))
+                             .arg(m_adb.getDevicesSerialFromStdOut().size())
+                             .arg(out.left(600), err.left(300)));
+            m_lastAdbOut = out;
+        }
+    }
     if (result == qsc::AdbProcess::AER_ERROR_START || result == qsc::AdbProcess::AER_ERROR_MISSING_BINARY
         || result == qsc::AdbProcess::AER_ERROR_EXEC) {
         if (m_adbState != AdbState::NotResponding) {
@@ -831,9 +852,11 @@ void GridWindow::connectNextInQueue()
             continue;
         }
         if (qsc::IDeviceManage::getInstance().connectDevice(gridParams(serial))) {
+            PxLog::write("connect start: " + serial);
             m_pendingSerial = serial;
             m_pendingTimeout.start(kConnectTimeoutMs);
         } else {
+            PxLog::write("connect could not start: " + serial);
             noteFailure(serial);
             if (auto *tile = m_tiles.value(serial)) {
                 tile->setState(DeviceTile::State::Disconnected);
@@ -856,6 +879,7 @@ void GridWindow::finishPending(const QString &serial)
 void GridWindow::onDeviceConnected(bool success, const QString &serial, const QString &deviceName, const QSize &size)
 {
     Q_UNUSED(size);
+    PxLog::write(QString("connect %1: %2 (%3)").arg(success ? "ok" : "FAILED", serial, deviceName));
     if (success) {
         DeviceTile *tile = ensureTile(serial);
         tile->setState(DeviceTile::State::Connecting); // becomes Connected with the first frame
@@ -885,6 +909,7 @@ void GridWindow::onDeviceConnected(bool success, const QString &serial, const QS
 
 void GridWindow::onDeviceDisconnected(const QString &serial)
 {
+    PxLog::write("disconnected: " + serial);
     if (m_bigView->isOpen() && m_bigView->serial() == serial) {
         m_bigView->closeView();
     }

@@ -175,18 +175,14 @@ int main(int argc, char *argv[])
     // pandaX: if another program (e.g. Panda) already runs an adb server, use
     // its adb.exe. Two adb versions on one PC fight over the server: phones
     // vanish and adb calls hang. A path set in the settings still wins.
-    QString adbPath = Config::getInstance().getAdbPath();
-    bool foreignAdb = false;
-    if (adbPath.trimmed().isEmpty()) {
-        const QString foreign = AdbLocator::findForeignRunningAdb(QCoreApplication::applicationDirPath());
-        if (!foreign.isEmpty()) {
-            adbPath = foreign;
-            foreignAdb = true;
-            qputenv("QTSCRCPY_ADB_PATH", foreign.toLocal8Bit()); // checked first by the core
-            qInfo() << "using the adb that is already running:" << foreign;
-        }
-    }
-    AdbLocator::setChoice(adbPath, foreignAdb);
+    // Update after the phone test PC: Panda's adb is a modified build (started as
+    // "adb nodaemon server start") whose client output pandaX could not use. So
+    // pandaX always runs its own adb client; that client talks to whatever adb
+    // server is running (Panda's included). We only note a foreign adb for the
+    // status bar / diagnostics log.
+    const QString adbPath = Config::getInstance().getAdbPath();
+    const QString foreign = AdbLocator::findForeignRunningAdb(QCoreApplication::applicationDirPath());
+    AdbLocator::setChoice(foreign, !foreign.isEmpty());
     qsc::AdbProcess::setAdbPath(adbPath);
 
     // pandaX: the grid window is the main window. The original Dialog stays

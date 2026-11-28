@@ -167,6 +167,7 @@ private:
     enum class AdbState { Unknown, Ok, Failed, NotResponding };
     AdbState m_adbState = AdbState::Unknown;
     QTimer m_adbWatchdog;
+    QString m_lastAdbOut; // diagnostics: log a scan only when its answer changes
 
     // Auto connect / reconnect (plan 3.5)
     QTimer m_pollTimer;

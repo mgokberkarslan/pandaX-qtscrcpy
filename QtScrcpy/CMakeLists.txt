@@ -236,6 +236,8 @@ set(QC_UTIL_SOURCES
     util/pandasettings.cpp
     util/adblocator.h
     util/adblocator.cpp
+    util/pxlog.h
+    util/pxlog.cpp
     util/mousetap/mousetap.h
     util/mousetap/mousetap.cpp
     util/singleinstance.h

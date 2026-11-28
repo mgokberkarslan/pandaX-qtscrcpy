@@ -11,8 +11,12 @@
 #include <QSpinBox>
 #include <QVBoxLayout>
 
+#include <QDir>
+#include <QProcess>
+
 #include "config.h"
 #include "pandasettings.h"
+#include "pxlog.h"
 #include "settingspanel.h"
 
 namespace {
@@ -161,6 +165,13 @@ SettingsPanel::SettingsPanel(QWidget *advancedWindow, QWidget *parent) : QWidget
         }
     });
     root->addWidget(advanced);
+    auto *logBtn = new QPushButton(tr("Tanı kaydını göster"), body);
+    logBtn->setToolTip(tr("Bağlantı sorunlarında bu dosyayı gönderin (telefon içeriği yazılmaz)"));
+    connect(logBtn, &QPushButton::clicked, this, []() {
+        // Opens Explorer with pandax-log.txt selected.
+        QProcess::startDetached("explorer.exe", {"/select,", QDir::toNativeSeparators(PxLog::filePath())});
+    });
+    root->addWidget(logBtn);
     root->addStretch(1);
 
     load();

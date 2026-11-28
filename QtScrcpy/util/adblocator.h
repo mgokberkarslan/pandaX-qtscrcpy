@@ -1,7 +1,6 @@
-// pandaX: choose which adb.exe to use. If another program (e.g. Panda) already
-// runs its own adb server, pandaX uses that same adb executable: two different
-// adb versions on one PC keep killing each other's server, the phones flicker
-// away and adb calls hang. New file (not part of upstream QtScrcpy).
+// pandaX: notice whether another program (e.g. Panda) runs its own adb.exe.
+// Used for the status bar and the diagnostics log only; pandaX always uses
+// its own adb client (Panda ships a modified adb). New file (not upstream).
 #ifndef ADBLOCATOR_H
 #define ADBLOCATOR_H
 
