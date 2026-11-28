@@ -45,6 +45,18 @@ void PandaSettings::setGridBitRateMbps(int v) { m_settings.setValue("grid/bitRat
 int PandaSettings::gridMaxFps() const { return m_settings.value("grid/maxFps", 20).toInt(); }
 void PandaSettings::setGridMaxFps(int v) { m_settings.setValue("grid/maxFps", v); }
 
+bool PandaSettings::keepScreenOff() const { return m_settings.value("phone/keepScreenOff", false).toBool(); }
+void PandaSettings::setKeepScreenOff(bool v) { m_settings.setValue("phone/keepScreenOff", v); }
+
+int PandaSettings::uiTileWidth() const { return m_settings.value("ui/tileWidth", 180).toInt(); }
+void PandaSettings::setUiTileWidth(int v) { m_settings.setValue("ui/tileWidth", v); }
+QString PandaSettings::uiFilter() const { return m_settings.value("ui/filter", "all").toString(); }
+void PandaSettings::setUiFilter(const QString &v) { m_settings.setValue("ui/filter", v); }
+QString PandaSettings::uiGroup() const { return m_settings.value("ui/group").toString(); }
+void PandaSettings::setUiGroup(const QString &v) { m_settings.setValue("ui/group", v); }
+QByteArray PandaSettings::uiGeometry() const { return m_settings.value("ui/geometry").toByteArray(); }
+void PandaSettings::setUiGeometry(const QByteArray &v) { m_settings.setValue("ui/geometry", v); }
+
 bool PandaSettings::autoConnect() const { return m_settings.value("connect/auto", true).toBool(); }
 void PandaSettings::setAutoConnect(bool v) { m_settings.setValue("connect/auto", v); }
 bool PandaSettings::autoReconnect() const { return m_settings.value("connect/reconnect", true).toBool(); }

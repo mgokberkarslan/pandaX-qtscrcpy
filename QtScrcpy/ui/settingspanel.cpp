@@ -67,6 +67,17 @@ SettingsPanel::SettingsPanel(QWidget *advancedWindow, QWidget *parent) : QWidget
     root->addWidget(hint);
 
     root->addSpacing(6);
+    root->addWidget(sectionLabel(tr("Telefon"), body));
+    m_keepScreenOff = new QCheckBox(tr("Yansıtırken telefon ekranını kapalı tut"), body);
+    m_keepScreenOff->setToolTip(tr("Telefonun kendi ekranı kapanır, görüntü pandaX'te gelmeye devam eder. "
+                                   "Isınmayı ve pil tüketimini azaltır. Telefonun güç tuşu ekranı tekrar açar."));
+    root->addWidget(m_keepScreenOff);
+    auto *screenHint = new QLabel(tr("Bağlı telefonlara hemen uygulanır. Şarjdaki telefonlar uyku moduna da geçmez."), body);
+    screenHint->setObjectName("hint");
+    screenHint->setWordWrap(true);
+    root->addWidget(screenHint);
+
+    root->addSpacing(6);
     root->addWidget(sectionLabel(tr("Bağlantı"), body));
     m_autoConnect = new QCheckBox(tr("Telefonları otomatik bağla"), body);
     m_autoConnect->setToolTip(tr("Açılışta ve sonradan takılan telefonları kendiliğinden bağlar"));
@@ -117,6 +128,9 @@ SettingsPanel::SettingsPanel(QWidget *advancedWindow, QWidget *parent) : QWidget
         {tr("Çift tık (ad)"), tr("Büyük ekranda aç")},
         {tr("Ctrl + ← → ↑ ↓"), tr("Büyük ekranda komşu telefona geç")},
         {tr("Orta tık"), tr("Ana ekran")},
+        {tr("Ctrl + F"), tr("Telefon ara")},
+        {tr("F5"), tr("Telefonları bağla")},
+        {tr("Esc"), tr("Büyük ekranı kapat")},
     };
     for (int i = 0; i < rows.size(); ++i) {
         auto *k = new QLabel(rows[i].first, body);
@@ -157,6 +171,7 @@ void SettingsPanel::load()
     m_maxSize->setCurrentIndex(qMax(0, m_maxSize->findData(s.gridMaxSize())));
     m_bitRate->setValue(s.gridBitRateMbps());
     m_maxFps->setCurrentIndex(qMax(0, m_maxFps->findData(s.gridMaxFps())));
+    m_keepScreenOff->setChecked(s.keepScreenOff());
     m_autoConnect->setChecked(s.autoConnect());
     m_autoReconnect->setChecked(s.autoReconnect());
     m_concurrency->setValue(s.batchConcurrency());
@@ -170,6 +185,8 @@ void SettingsPanel::save()
     s.setGridMaxSize(m_maxSize->currentData().toInt());
     s.setGridBitRateMbps(m_bitRate->value());
     s.setGridMaxFps(m_maxFps->currentData().toInt());
+    const bool screenOffChanged = s.keepScreenOff() != m_keepScreenOff->isChecked();
+    s.setKeepScreenOff(m_keepScreenOff->isChecked());
     s.setAutoConnect(m_autoConnect->isChecked());
     s.setAutoReconnect(m_autoReconnect->isChecked());
     s.setBatchConcurrency(m_concurrency->value());
@@ -182,4 +199,8 @@ void SettingsPanel::save()
         QMessageBox::information(this, tr("Dil"), tr("Dil değişikliği program yeniden başlatılınca uygulanır."));
     }
     emit settingsSaved();
+    // After settingsSaved so its more specific status message is the one shown.
+    if (screenOffChanged) {
+        emit keepScreenOffChanged(m_keepScreenOff->isChecked());
+    }
 }

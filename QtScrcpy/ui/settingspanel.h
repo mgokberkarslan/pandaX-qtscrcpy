@@ -22,6 +22,7 @@ public:
 
 signals:
     void settingsSaved();
+    void keepScreenOffChanged(bool off);
 
 private:
     void save();
@@ -30,6 +31,7 @@ private:
     QComboBox *m_maxSize = nullptr;
     QSpinBox *m_bitRate = nullptr;
     QComboBox *m_maxFps = nullptr;
+    QCheckBox *m_keepScreenOff = nullptr;
     QCheckBox *m_autoConnect = nullptr;
     QCheckBox *m_autoReconnect = nullptr;
     QSpinBox *m_concurrency = nullptr;

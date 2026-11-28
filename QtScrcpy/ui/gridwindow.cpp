@@ -1,8 +1,10 @@
 // pandaX: single main window that shows every connected phone as a live tile.
 // New file (not part of upstream QtScrcpy). Layout follows the approved
 // mockup: left rail, one top bar, the grid, a side drawer, a status footer.
+#include <QAbstractButton>
 #include <QApplication>
 #include <QButtonGroup>
+#include <QShortcut>
 #include <QCloseEvent>
 #include <QComboBox>
 #include <QCoreApplication>
@@ -94,9 +96,10 @@ GridWindow::GridWindow(QWidget *settingsWindow, QWidget *parent)
 {
     g_gridWindow = this;
     setWindowTitle("pandaX");
-    resize(1440, 900);
     InputSync::instance().setEnabled(true); // sync is always on
     buildUi();
+    restoreUiState();
+    buildShortcuts();
 
     auto &dm = qsc::IDeviceManage::getInstance();
     connect(&dm, &qsc::IDeviceManage::deviceConnected, this, &GridWindow::onDeviceConnected);
@@ -189,6 +192,18 @@ void GridWindow::buildUi()
         m_appPanel->applySettings();
         updateFooter();
         statusBar()->showMessage(tr("Ayarlar kaydedildi."), 3000);
+    });
+    // Apply the screen setting to phones that are already connected.
+    connect(m_settingsPanel, &SettingsPanel::keepScreenOffChanged, this, [this](bool off) {
+        int n = 0;
+        for (const QString &serial : qAsConst(m_order)) {
+            if (auto dev = qsc::IDeviceManage::getInstance().getDevice(serial)) {
+                dev->setDisplayPower(!off);
+                ++n;
+            }
+        }
+        statusBar()->showMessage(off ? tr("Telefon ekranları kapatıldı (%1 telefon).").arg(n)
+                                     : tr("Telefon ekranları açıldı (%1 telefon).").arg(n), 4000);
     });
 
     auto *root = new QWidget(this);
@@ -319,6 +334,10 @@ QWidget *GridWindow::buildTopBar()
     m_chipOff = chip(bar);
     m_chipSel = chip(bar);
     m_chipSel->setStyleSheet("background: #23334F; color: #BFD3FF; border-radius: 11px; padding: 3px 10px;");
+    // Clicking "N kopuk" shows only the phones with a problem.
+    m_chipOff->setCursor(Qt::PointingHandCursor);
+    m_chipOff->setToolTip(tr("Sadece sorunlu telefonları göster"));
+    m_chipOff->installEventFilter(this);
     l->addWidget(m_chipTotal);
     l->addWidget(m_chipOn);
     l->addWidget(m_chipOff);
@@ -343,8 +362,10 @@ QWidget *GridWindow::buildTopBar()
         b->setFocusPolicy(Qt::NoFocus);
         b->setCursor(Qt::PointingHandCursor);
         const QString key = f.first;
+        b->setProperty("filterKey", key);
         connect(b, &QToolButton::clicked, this, [this, key]() {
             m_filter = key;
+            PandaSettings::instance().setUiFilter(key);
             relayout();
         });
         m_filterGroup->addButton(b);
@@ -424,6 +445,9 @@ QWidget *GridWindow::buildSubBar()
     m_groupFilter = new QComboBox(bar);
     m_groupFilter->setMinimumWidth(170);
     m_groupFilter->setToolTip(tr("Izgarada sadece bu gruptaki telefonları göster"));
+    connect(m_groupFilter, QOverload<int>::of(&QComboBox::activated), this, [this]() {
+        PandaSettings::instance().setUiGroup(m_groupFilter->currentData().toString()); // user's choice only
+    });
     connect(m_groupFilter, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this]() { relayout(); });
     l->addWidget(m_groupFilter);
     l->addStretch(1);
@@ -740,6 +764,10 @@ qsc::DeviceParams GridWindow::gridParams(const QString &serial)
     params.maxFps = static_cast<quint32>(ps.gridMaxFps());
     params.display = true;
     params.useReverse = true;
+    // "Telefon ekranını kapalı tut": screen off while mirrored, and keep the phone
+    // awake while charging so it does not lock and turn the stream black.
+    params.closeScreen = ps.keepScreenOff();
+    params.stayAwake = ps.keepScreenOff();
     params.scid = QRandomGenerator::global()->bounded(1, 10000) & 0x7FFFFFFF;
     // A distinct local port per attempt so a stuck attempt never blocks the next.
     params.localPort = m_nextPort;
@@ -1036,6 +1064,7 @@ void GridWindow::clearSelection()
 void GridWindow::setZoom(int tileWidth)
 {
     m_tileWidth = qBound(kMinTileWidth, tileWidth, kMaxTileWidth);
+    PandaSettings::instance().setUiTileWidth(m_tileWidth);
     relayout();
 }
 
@@ -1274,6 +1303,7 @@ void GridWindow::openBigView(const QString &serial)
     }
     const int sel = selectedSerials().size();
     m_bigView->open(tile, tile->isSelected() ? sel - 1 : 0);
+    m_escShortcut->setEnabled(true);
     if (DeviceTile *big = m_bigView->tile()) {
         connect(big, &DeviceTile::contextMenuRequested, this, &GridWindow::showContextMenu);
     }
@@ -1351,6 +1381,14 @@ void GridWindow::dropEvent(QDropEvent *event)
 
 bool GridWindow::eventFilter(QObject *watched, QEvent *event)
 {
+    if (watched == m_chipOff && event->type() == QEvent::MouseButtonRelease) {
+        for (QAbstractButton *b : m_filterGroup->buttons()) {
+            if (b->property("filterKey").toString() == "problem") {
+                b->click();
+            }
+        }
+        return true;
+    }
     if (m_scroll && watched == m_scroll->viewport()) {
         if (event->type() == QEvent::Resize) {
             relayout();
@@ -1394,8 +1432,44 @@ bool GridWindow::eventFilter(QObject *watched, QEvent *event)
     return QMainWindow::eventFilter(watched, event);
 }
 
+void GridWindow::restoreUiState()
+{
+    const PandaSettings &s = PandaSettings::instance();
+    if (!restoreGeometry(s.uiGeometry())) {
+        resize(1440, 900);
+    }
+    m_tileWidth = qBound(kMinTileWidth, s.uiTileWidth(), kMaxTileWidth);
+    m_filter = s.uiFilter();
+    for (QAbstractButton *b : m_filterGroup->buttons()) {
+        b->setChecked(b->property("filterKey").toString() == m_filter);
+    }
+    const int g = m_groupFilter->findData(s.uiGroup());
+    if (g > 0) {
+        m_groupFilter->setCurrentIndex(g);
+    }
+    relayout();
+}
+
+void GridWindow::buildShortcuts()
+{
+    // Window-wide keys. A focused phone tile does not claim these, so they work
+    // everywhere (Esc only while the big view is open).
+    auto *find = new QShortcut(QKeySequence::Find, this);
+    connect(find, &QShortcut::activated, this, [this]() {
+        m_search->setFocus(Qt::ShortcutFocusReason);
+        m_search->selectAll();
+    });
+    auto *refresh = new QShortcut(QKeySequence(Qt::Key_F5), this);
+    connect(refresh, &QShortcut::activated, this, &GridWindow::connectAllPhones);
+    m_escShortcut = new QShortcut(QKeySequence(Qt::Key_Escape), this);
+    m_escShortcut->setEnabled(false);
+    connect(m_escShortcut, &QShortcut::activated, m_bigView, &BigView::closeView);
+    connect(m_bigView, &BigView::closed, this, [this]() { m_escShortcut->setEnabled(false); });
+}
+
 void GridWindow::closeEvent(QCloseEvent *event)
 {
+    PandaSettings::instance().setUiGeometry(saveGeometry());
     // The grid is the main window: closing it quits the application.
     event->accept();
     qApp->quit();

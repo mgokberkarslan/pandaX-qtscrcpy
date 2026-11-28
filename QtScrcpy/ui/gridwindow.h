@@ -28,6 +28,7 @@ class QLineEdit;
 class QPushButton;
 class QRubberBand;
 class QScrollArea;
+class QShortcut;
 class QStackedWidget;
 class QToolButton;
 class SettingsPanel;
@@ -65,6 +66,8 @@ private:
     QWidget *buildSubBar();
     QWidget *buildDrawer();
     void buildFooter();
+    void restoreUiState();
+    void buildShortcuts();
     void showPanel(Panel panel);
     void updateStatus();
     void updateFooter();
@@ -134,6 +137,7 @@ private:
     QLabel *m_resLabel = nullptr;
     QLabel *m_recLabel = nullptr;
     QRubberBand *m_band = nullptr;
+    QShortcut *m_escShortcut = nullptr;
     BigView *m_bigView = nullptr;
     AppManagerPanel *m_appPanel = nullptr;
     AutomationPanel *m_autoPanel = nullptr;

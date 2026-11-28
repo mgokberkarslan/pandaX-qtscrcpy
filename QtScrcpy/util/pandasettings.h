@@ -26,6 +26,20 @@ public:
     int gridMaxFps() const;
     void setGridMaxFps(int v);
 
+    // Phone screen stays off while mirrored (less heat and battery use).
+    bool keepScreenOff() const;
+    void setKeepScreenOff(bool v);
+
+    // Window state remembered between launches
+    int uiTileWidth() const;
+    void setUiTileWidth(int v);
+    QString uiFilter() const;          // all / usb / wifi / problem
+    void setUiFilter(const QString &v);
+    QString uiGroup() const;           // group filter, empty = all phones
+    void setUiGroup(const QString &v);
+    QByteArray uiGeometry() const;
+    void setUiGeometry(const QByteArray &v);
+
     // Connection
     bool autoConnect() const;          // poll adb and connect new phones
     void setAutoConnect(bool v);
