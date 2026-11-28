@@ -79,6 +79,8 @@ private:
     void onAdbResult(qsc::AdbProcess::ADB_EXEC_RESULT result);
     void pollDevices();
     void pollDevicesNow();
+    void runDeviceScan();
+    void onAdbTimeout();
     bool shouldQueue(const QString &serial, const QStringList &adbSerials, bool manual) const;
     void noteFailure(const QString &serial);
     void reconnect(const QString &serial);
@@ -162,7 +164,9 @@ private:
     QString m_pendingSerial;
     QTimer m_pendingTimeout;
     quint16 m_nextPort = 27183;
-    bool m_adbOk = true;
+    enum class AdbState { Unknown, Ok, Failed, NotResponding };
+    AdbState m_adbState = AdbState::Unknown;
+    QTimer m_adbWatchdog;
 
     // Auto connect / reconnect (plan 3.5)
     QTimer m_pollTimer;

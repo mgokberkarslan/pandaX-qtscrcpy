@@ -123,9 +123,21 @@ Dialog::Dialog(QWidget *parent) : QWidget(parent), ui(new Ui::Widget)
         move(availableGeometry.x() + (availableGeometry.width() - width()) / 2,
              availableGeometry.y() + (availableGeometry.height() - height()) / 2);
     }
-    on_updateDevice_clicked();
+    // pandaX: the grid scans adb itself; this window only does it while it is shown
+    // (extra `adb devices` runs add to adb trouble when another tool uses adb).
+    // Checked on the next event loop turn: main() creates the grid right after this window.
+    QTimer::singleShot(0, this, [this]() {
+        if (!GridWindow::isActive()) {
+            on_updateDevice_clicked();
+        }
+    });
 
-    connect(&m_autoUpdatetimer, &QTimer::timeout, this, &Dialog::on_updateDevice_clicked);
+    connect(&m_autoUpdatetimer, &QTimer::timeout, this, [this]() {
+        if (GridWindow::isActive() && !isVisible()) {
+            return;
+        }
+        on_updateDevice_clicked();
+    });
     if (ui->autoUpdatecheckBox->isChecked()) {
         m_autoUpdatetimer.start(5000);
     }

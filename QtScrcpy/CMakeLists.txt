@@ -234,6 +234,8 @@ set(QC_UTIL_SOURCES
     util/batchadb.cpp
     util/pandasettings.h
     util/pandasettings.cpp
+    util/adblocator.h
+    util/adblocator.cpp
     util/mousetap/mousetap.h
     util/mousetap/mousetap.cpp
     util/singleinstance.h

@@ -46,6 +46,7 @@
 #endif
 
 #include "actionmenu.h"
+#include "adblocator.h"
 #include "appmanagerpanel.h"
 #include "automationpanel.h"
 #include "bigview.h"
@@ -65,6 +66,7 @@ constexpr int kMinTileWidth = 100;
 constexpr int kMaxTileWidth = 480;
 constexpr int kBaseTileWidth = 180; // = %100 zoom
 constexpr int kConnectTimeoutMs = 20000;
+constexpr int kAdbTimeoutMs = 10000;
 
 QString resolveServerPath()
 {
@@ -106,6 +108,8 @@ GridWindow::GridWindow(QWidget *settingsWindow, QWidget *parent)
     connect(&dm, &qsc::IDeviceManage::deviceDisconnected, this, &GridWindow::onDeviceDisconnected);
     connect(&m_adb, &qsc::AdbProcess::adbProcessResult, this, &GridWindow::onAdbResult);
 
+    m_adbWatchdog.setSingleShot(true);
+    connect(&m_adbWatchdog, &QTimer::timeout, this, &GridWindow::onAdbTimeout);
     m_pendingTimeout.setSingleShot(true);
     connect(&m_pendingTimeout, &QTimer::timeout, this, [this]() {
         qWarning() << "connection timed out:" << m_pendingSerial;
@@ -513,7 +517,23 @@ void GridWindow::buildFooter()
 
 void GridWindow::updateFooter()
 {
-    m_adbLabel->setText(m_adbOk ? tr("adb hazır") : tr("adb çalışmıyor"));
+    switch (m_adbState) {
+    case AdbState::Unknown:
+        m_adbLabel->setText(tr("adb kontrol ediliyor…"));
+        break;
+    case AdbState::Ok:
+        m_adbLabel->setText(AdbLocator::usingForeignAdb() ? tr("adb hazır (başka programın adb'si)") : tr("adb hazır"));
+        break;
+    case AdbState::Failed:
+        m_adbLabel->setText(tr("adb çalışmıyor"));
+        break;
+    case AdbState::NotResponding:
+        m_adbLabel->setText(tr("adb yanıt vermiyor"));
+        break;
+    }
+    m_adbLabel->setToolTip(tr("Kullanılan adb: %1").arg(AdbLocator::chosenPath().isEmpty()
+                                                             ? tr("program klasöründeki adb.exe")
+                                                             : AdbLocator::chosenPath()));
     m_autoLabel->setText(PandaSettings::instance().autoConnect() ? tr("Otomatik bağlanma açık")
                                                                   : tr("Otomatik bağlanma kapalı"));
 #ifdef Q_OS_WIN
@@ -630,7 +650,7 @@ void GridWindow::connectAllPhones()
     m_retryAt.clear();
     m_failCount.clear();
     statusBar()->showMessage(tr("Telefonlar aranıyor…"), 3000);
-    m_adb.execute("", QStringList() << "devices");
+    runDeviceScan();
 }
 
 void GridWindow::pollDevices()
@@ -640,7 +660,7 @@ void GridWindow::pollDevices()
         return;
     }
     m_manualScan = false;
-    m_adb.execute("", QStringList() << "devices");
+    runDeviceScan();
 }
 
 void GridWindow::pollDevicesNow()
@@ -650,7 +670,28 @@ void GridWindow::pollDevicesNow()
         return;
     }
     m_manualScan = false;
+    runDeviceScan();
+}
+
+void GridWindow::runDeviceScan()
+{
+    // `adb devices` normally answers in well under a second. If it hangs (e.g.
+    // two adb versions fighting over the server) kill it, so scanning never
+    // stops for good and the user is told why.
+    m_adbWatchdog.start(kAdbTimeoutMs);
     m_adb.execute("", QStringList() << "devices");
+}
+
+void GridWindow::onAdbTimeout()
+{
+    if (!m_adb.isRuning()) {
+        return;
+    }
+    m_adbState = AdbState::NotResponding;
+    m_adb.kill();
+    statusBar()->showMessage(tr("adb yanıt vermiyor. Başka bir program (ör. Panda) adb'yi kullanıyor olabilir; "
+                                "pandaX'i kapatıp yeniden açmayı deneyin."), 10000);
+    updateFooter();
 }
 
 bool GridWindow::shouldQueue(const QString &serial, const QStringList &adbSerials, bool manual) const
@@ -684,11 +725,17 @@ bool GridWindow::shouldQueue(const QString &serial, const QStringList &adbSerial
 void GridWindow::onAdbResult(qsc::AdbProcess::ADB_EXEC_RESULT result)
 {
     const bool manual = m_manualScan;
+    if (result == qsc::AdbProcess::AER_SUCCESS_START) {
+        return;
+    }
+    m_adbWatchdog.stop();
     if (result == qsc::AdbProcess::AER_ERROR_START || result == qsc::AdbProcess::AER_ERROR_MISSING_BINARY
         || result == qsc::AdbProcess::AER_ERROR_EXEC) {
-        m_adbOk = false;
-        if (manual) {
-            statusBar()->showMessage(tr("adb çalıştırılamadı: %1").arg(m_adb.getErrorOut().trimmed()), 8000);
+        if (m_adbState != AdbState::NotResponding) {
+            m_adbState = AdbState::Failed;
+            if (manual) {
+                statusBar()->showMessage(tr("adb çalıştırılamadı: %1").arg(m_adb.getErrorOut().trimmed()), 8000);
+            }
         }
         updateFooter();
         return;
@@ -696,7 +743,8 @@ void GridWindow::onAdbResult(qsc::AdbProcess::ADB_EXEC_RESULT result)
     if (result != qsc::AdbProcess::AER_SUCCESS_EXEC) {
         return;
     }
-    m_adbOk = true;
+    m_adbState = AdbState::Ok;
+    updateFooter();
 
     const QStringList serials = m_adb.getDevicesSerialFromStdOut();
     const int unauthorized = m_adb.getStdOut().count("unauthorized");

@@ -15,6 +15,7 @@
 #include <QDateTime>
 
 #include "config.h"
+#include "adblocator.h"
 #include "dialog.h"
 #include "gridwindow.h"
 #include "mousetap/mousetap.h"
@@ -171,7 +172,22 @@ int main(int argc, char *argv[])
         file.close();
     }
 
-    qsc::AdbProcess::setAdbPath(Config::getInstance().getAdbPath());
+    // pandaX: if another program (e.g. Panda) already runs an adb server, use
+    // its adb.exe. Two adb versions on one PC fight over the server: phones
+    // vanish and adb calls hang. A path set in the settings still wins.
+    QString adbPath = Config::getInstance().getAdbPath();
+    bool foreignAdb = false;
+    if (adbPath.trimmed().isEmpty()) {
+        const QString foreign = AdbLocator::findForeignRunningAdb(QCoreApplication::applicationDirPath());
+        if (!foreign.isEmpty()) {
+            adbPath = foreign;
+            foreignAdb = true;
+            qputenv("QTSCRCPY_ADB_PATH", foreign.toLocal8Bit()); // checked first by the core
+            qInfo() << "using the adb that is already running:" << foreign;
+        }
+    }
+    AdbLocator::setChoice(adbPath, foreignAdb);
+    qsc::AdbProcess::setAdbPath(adbPath);
 
     // pandaX: the grid window is the main window. The original Dialog stays
     // available as the "connection and settings" window.
